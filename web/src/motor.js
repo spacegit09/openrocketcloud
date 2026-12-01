@@ -1,7 +1,8 @@
 // The motor designer: a solid rocket motor worked out with Richard Nakka's SRM method, laid out as
 // his SRM_2023 spreadsheet lays it out (its Data and Kn, Pressure, Performance, Nozzle Design,
 // Output and Propellant data worksheets), with a Casing Design worksheet after his CASING.XLS
-// (src/motor/casing.js). The calculation is JSRM's, the Java version of SRM that
+// (src/motor/casing.js) and a Bolted Closure Design for the bolts holding the forward closure or
+// the nozzle (src/motor/closure.js, with its equations on a sheet of their own). The calculation is JSRM's, the Java version of SRM that
 // METEOR runs (src/motor/calc.js); the worksheets' own cells are worked out as SRM does
 // (src/motor/srm.js). Motors are saved (motorDesigns function), downloaded as .eng files, and added
 // to the person's custom motors, which OpenRocket's motor selector lists in every design.
@@ -21,6 +22,9 @@ import { curveSvg, xyChart } from './motor/chart.js';
 import {
   CASING_MATERIALS, HEAT, PSI_PER_MPA, casingMaterial, casingResult, materialProperties, suggestedCasing, targetUnder,
 } from './motor/casing.js';
+import {
+  BOLT_GRADES, LBF_PER_N, PRESSURE_FROM, THREADS, boltGrade, closureDesign, closureInputs, closureMaterials, defaultClosure, rootDiameter, thread,
+} from './motor/closure.js';
 
 for (const el of document.querySelectorAll('[data-icon]')) el.replaceWith(icon(el.dataset.icon));
 
@@ -31,10 +35,13 @@ let model = null; // the worksheets' inputs (srm.js exampleMotor() has their sha
 let calc = null; // the latest results: { m, data, kn, result, perf, out, noz }
 let problem = null; // why the latest calculation failed, or null
 let sheet = 'data'; // Motor Design's worksheet
-// What is shown: the motor (SRM's worksheets, their tabs at the bottom) or its casing (Nakka's
-// CASING.XLS: one sheet, chosen at the top with the motor).
+// What is shown, chosen at the top: the motor (SRM's worksheets, their tabs at the bottom), its
+// casing (Nakka's CASING.XLS: one sheet) or its bolted closure (its sheet and its equations, tabs
+// at the bottom).
 let view = 'motor';
-const VIEWS = [['motor', 'Motor Design'], ['casing', 'Casing Design']];
+const VIEWS = [['motor', 'Motor Design'], ['casing', 'Casing Design'], ['closure', 'Bolted Closure']];
+const CLOSURE_SHEETS = [['closure', 'Bolted Closure'], ['closure-method', 'Equations and method']];
+let closurePage = 'closure'; // Bolted Closure's sheet
 let dirty = false;
 // "Use in OpenRocket" or ".eng" was asked for before the motor file's details were entered: until
 // they are, the Output tab has a red dot and the cells still empty are marked.
@@ -272,7 +279,8 @@ function casingWarning() {
 function showResult(force = false) {
   if (!calc || problem || (!force && $('#status').dataset.kind === 'busy')) return;
   const cw = casingWarning();
-  const notes = [calc.warning ? 'pressure beyond the burn rate data' : null, cw ? (cw.level === 'burst' ? 'beyond the casing’s burst pressure' : 'above the casing’s design pressure') : null].filter(Boolean);
+  const notes = [calc.warning ? 'pressure beyond the burn rate data' : null, cw ? (cw.level === 'burst' ? 'beyond the casing’s burst pressure' : 'above the casing’s design pressure') : null,
+    closureWarning() ? 'bolted closure below its design factor' : null].filter(Boolean);
   status(`${calc.out.designation} · ${fmt(calc.out.totalImpulse, 1)} N·s · Isp ${fmt(calc.out.isp, 1)} s${notes.map((n) => ` · ${n}`).join('')}`, notes.length ? 'warn' : 'ok');
 }
 
@@ -400,7 +408,7 @@ function fill() {
   for (const f of regions) f();
   const err = $('#wb-error');
   if (err) {
-    const warning = !problem && [calc?.warning, casingWarning()?.text].filter(Boolean).join(' ');
+    const warning = !problem && [calc?.warning, casingWarning()?.text, closureWarning()?.text].filter(Boolean).join(' ');
     err.hidden = !problem && !warning;
     err.classList.toggle('warn', !!warning);
     err.textContent = problem ? `Error: ${problem}` : warning ? `Warning: ${warning}` : '';
@@ -447,15 +455,16 @@ function renderSheet() {
   const draw = {
     data: dataSheet, pressure: pressureSheet, performance: performanceSheet, nozzle: nozzleSheet, output: outputSheet, propellants: propellantSheet,
   }[sheet];
-  const drawn = view === 'casing' ? casingSheet : draw;
-  $('#sheet').replaceChildren(h('div', { class: 'wb-paper' }, h('div', { class: 'wb-error', id: 'wb-error', hidden: true }), ...drawn(),
-    h('p', { class: 'wb-credit' }, 'Calculation: JSRM 3.3, the Java version of Richard Nakka’s SRM_2023 that METEOR runs. Predictions, not guarantees: test a motor statically before flying it.')));
-  for (const b of $('#tabs').querySelectorAll('button')) b.classList.toggle('active', b.dataset.sheet === sheet);
+  const drawn = view === 'casing' ? casingSheet : view === 'closure' ? (closurePage === 'closure-method' ? closureMethodSheet : closureSheet) : draw;
+  const credit = view === 'closure'
+    ? 'Bolted closure: the checks of a bolted joint loaded in shear (Shigley), with the MIT Rocket Team’s radial bolt calculation. Predictions, not guarantees: pressure-test the casing and its closures with water (a hydrostatic test) before a static fire.'
+    : 'Calculation: JSRM 3.3, the Java version of Richard Nakka’s SRM_2023 that METEOR runs. Predictions, not guarantees: test a motor statically before flying it.';
+  $('#sheet').replaceChildren(h('div', { class: 'wb-paper' }, h('div', { class: 'wb-error', id: 'wb-error', hidden: true }), ...drawn(), h('p', { class: 'wb-credit' }, credit)));
+  renderBottomTabs();
   for (const b of $('#views').querySelectorAll('button')) {
     b.classList.toggle('active', b.dataset.view === view);
     b.setAttribute('aria-selected', String(b.dataset.view === view));
   }
-  $('#tabs').hidden = view !== 'motor'; // the worksheets' tabs are Motor Design's
   fill();
 }
 
@@ -471,16 +480,30 @@ function renderTabs() {
     };
     return b;
   }));
-  $('#tabs').replaceChildren(...SHEETS.map(([key, label]) => {
-    const b = h('button', { type: 'button', 'data-sheet': key }, label);
-    b.onclick = () => {
-      sheet = key;
-      renderSheet();
-      $('#sheet').scrollTop = 0;
-      revealEngDetails();
-    };
-    return b;
-  }));
+}
+
+/** The tabs at the bottom: Motor Design's worksheets, or Bolted Closure's sheet and its equations; none for the casing. */
+function renderBottomTabs() {
+  const tabs = $('#tabs');
+  tabs.hidden = view === 'casing';
+  if (view === 'casing') return;
+  const [list, current] = view === 'closure' ? [CLOSURE_SHEETS, closurePage] : [SHEETS, sheet];
+  if (tabs.dataset.for !== view) {
+    tabs.dataset.for = view;
+    tabs.setAttribute('aria-label', view === 'closure' ? 'Bolted Closure' : 'Worksheets');
+    tabs.replaceChildren(...list.map(([key, label]) => {
+      const b = h('button', { type: 'button', 'data-sheet': key }, label);
+      b.onclick = () => {
+        if (view === 'closure') closurePage = key;
+        else sheet = key;
+        renderSheet();
+        $('#sheet').scrollTop = 0;
+        if (view === 'motor') revealEngDetails();
+      };
+      return b;
+    }));
+  }
+  for (const b of tabs.querySelectorAll('button')) b.classList.toggle('active', b.dataset.sheet === current);
 }
 
 const SURFACES = [['inhibited', 'Inhibited'], ['exposed', 'Exposed']];
@@ -934,6 +957,363 @@ function useCasingPressure() {
   recalcSoon();
 }
 
+// ------------------------------------------------------------------ Bolted Closure Design (src/motor/closure.js)
+
+/** The bolted closure's values: 8 M5 class 8.8 bolts into a 6061-T6 closure, until anything here is changed (`set`). */
+function closureModel() {
+  if (!model.closure) model.closure = defaultClosure();
+  return model.closure;
+}
+
+/**
+ * The casing as the closure takes it (Casing Design's, worked out), or throws, saying it is the
+ * casing's. Read, not made: casingModel() would put a new suggested casing in the model each time,
+ * under the feet of the Casing Design sheet drawn from the one before.
+ */
+function closureCasing() {
+  const c = model.casing?.set ? model.casing : suggestedCasing(model.chamber.diameter);
+  try {
+    return { ...casingResult(c), outerDiameter: c.outerDiameter, material: casingMaterial(c.material), temperature: c.temperature };
+  } catch (e) {
+    throw new Error(`The casing cannot be worked out (Casing Design): ${e.message}`);
+  }
+}
+
+const motorPeak = () => (calc && !problem ? calc.result.summary.maxPressure : null);
+const motorThroat = () => (calc && !problem ? calc.kn.dto : null);
+
+/** The closure's inputs as closureDesign takes them ({ casing, inputs, pressureNote }), or throws. */
+function closureParts(over = {}) {
+  const casing = closureCasing();
+  return { casing, ...closureInputs({ ...closureModel(), ...over }, { casing, peak: motorPeak(), throat: motorThroat() }) };
+}
+
+/** The joint worked out now: closureDesign's result with { casing, inputs, pressureNote }, or throws. */
+function closureNow(over = {}) {
+  const parts = closureParts(over);
+  return { ...closureDesign(parts.inputs), ...parts };
+}
+
+/**
+ * The bolted closure, once it is theirs, at this motor's peak chamber pressure: { text } when its
+ * weakest check is below its design factor, else null (an error shows on its own sheet, not here).
+ */
+function closureWarning() {
+  const cl = model?.closure;
+  if (!cl?.set || !calc || problem) return null;
+  let r;
+  try {
+    r = closureNow({ pressureFrom: 'motor' });
+  } catch {
+    return null;
+  }
+  if (r.ok) return null;
+  return {
+    text: `At the motor’s peak chamber pressure (${fmt(r.inputs.pressure, 2)} MPa), the bolted closure’s weakest check (${r.governing.name.toLowerCase()}) has a safety factor of ${fmt(r.factor, 2)}, below its design factor of ${fmt(cl.designFactor, 2)}${r.factor < 1 ? ': it would yield' : ''}. Change the bolts on Bolted Closure.`,
+  };
+}
+
+const MPA_PSI = (v) => `${fmt(v, 2)} MPa (${fmt(v * PSI_PER_MPA, 0)} psi)`;
+/** What makes each check stronger. */
+const STRONGER = {
+  boltShear: 'more bolts, bigger ones, or stronger ones',
+  casingBearing: 'more bolts, bigger ones, a thicker casing wall, or a ring inside the casing under the bolts',
+  tearOut: 'bolts farther from the casing’s end, or more of them',
+  netTension: 'fewer or smaller holes, or a thicker or stronger casing',
+  closureBearing: 'deeper thread engagement, bigger bolts, or a stronger closure',
+};
+
+function closureSheet() {
+  const cl = closureModel();
+  const mine = () => {
+    cl.set = true;
+  };
+  const cell = (key) => numCell(`closure.${key}`, { recalc: false, onChange: mine });
+  const choose = (key, options, after = null) => selectCell(`closure.${key}`, options, {
+    recalc: false,
+    onChange: () => {
+      mine();
+      after?.();
+      renderSheet();
+    },
+  });
+  const grade = choose('grade', [...BOLT_GRADES.map((g) => [g.id, g.label]), ['other', 'Other bolts (enter their yield strength)']], () => {
+    const g = boltGrade(cl.grade);
+    if (g) Object.assign(cl, { sy: g.sy, su: g.su });
+  });
+  const material = choose('material', [...closureMaterials().map((m) => [m.id, materialLabel(m)]), ['other', 'Other material (enter its yield strength)']], () => {
+    const p = materialProperties(cl.material);
+    if (p) Object.assign(cl, { fty: p.fty, ftu: p.ftu });
+  });
+  // A strength typed in that is not the table's: the bolts or the material are now one's own.
+  const own = (key, select, table) => numCell(`closure.${key}`, {
+    recalc: false,
+    onChange: () => {
+      mine();
+      const v = table()?.[key];
+      if (v != null && v !== cl[key]) {
+        cl[select.getAttribute('aria-label').split('.')[1]] = 'other';
+        select.value = 'other';
+      }
+    },
+  });
+  const boltSy = own('sy', grade, () => boltGrade(cl.grade));
+  const closureFty = own('fty', material, () => materialProperties(cl.material));
+  const t = () => thread(cl.thread);
+  const r = () => closureNow();
+  const parts = () => closureParts();
+  const nozzle = cl.end === 'nozzle';
+  const from = {
+    motor: 'This motor’s peak chamber pressure, above the air outside (as the casing holds it)',
+    casing: 'The casing’s design pressure (Casing Design)',
+    burst: 'The casing’s burst pressure (Casing Design): the joint is to hold until the casing would burst',
+  };
+  const left = [
+    h('h3', { class: 'wb-heading' }, 'Bolted Closure Design'),
+    h('p', { class: 'wb-note' }, 'The radial bolts that hold the forward closure (bulkhead) or the nozzle in the casing: the stresses in the bolts, and in the casing and the closure around them, at the design pressure, each against its material’s yield strength. How it is worked out, equation by equation: “Equations and method”, at the bottom.'),
+    liveRegion(() => {
+      try {
+        const x = closureNow();
+        const notes = [x.pressureNote, ...x.notes].filter(Boolean);
+        return notes.length ? h('div', { class: 'wb-casing-notes', id: 'closure-notes' }, ...notes.map((n) => h('p', {}, n))) : [];
+      } catch (e) {
+        return h('div', { class: 'wb-error', id: 'closure-error' }, `Error: ${e.message}`);
+      }
+    }),
+    section('The load:'),
+    row('Closure', [choose('end', [['forward', 'Forward closure (bulkhead)'], ['nozzle', 'Nozzle']]), hint('select')], '', 'Which end the bolts hold'),
+    row('Pressure', [choose('pressureFrom', PRESSURE_FROM), hint('select')], '', 'The design pressure: the most the joint is to take'),
+    cl.pressureFrom === 'entered'
+      ? row('P', cell('pressure'), 'MPa', 'Design pressure (MEOP), above the air outside')
+      : row('P', liveOut(() => parts().inputs.pressure, 2), 'MPa', from[cl.pressureFrom]),
+    row('', liveOut(() => parts().inputs.pressure * PSI_PER_MPA, 0), 'psi', ''),
+    row('D<sub>i</sub>', liveOut(() => closureCasing().inside, 2), 'mm', 'Casing inside diameter (Casing Design)'),
+    row('D<sub>o</sub>', liveOut(() => closureCasing().outerDiameter, 2), 'mm', 'Casing outside diameter (Casing Design)'),
+    row('t', liveOut(() => (closureCasing().outerDiameter - closureCasing().inside) / 2, 3), 'mm', 'Casing wall thickness'),
+    ...(nozzle ? [row('D<sub>t</sub>', liveOut(() => motorThroat(), 2), 'mm', 'Nozzle throat diameter (the motor’s)')] : []),
+    row('A', liveOut(() => r().area, 1), 'mm²', nozzle ? 'Area the pressure pushes the nozzle out by: the bore less the throat' : 'Area the pressure pushes the closure out by: the whole bore'),
+    row('<b>F</b>', liveOut(() => r().force, 0, { cls: 'strong' }), 'N', h('b', {}, 'Force on the closure')),
+    row('', liveOut(() => r().force * LBF_PER_N, 0), 'lbf', ''),
+    row('F<sub>b</sub>', liveOut(() => r().perBolt, 0), 'N', 'Force on each bolt (shared equally)'),
+    section('The bolts:'),
+    row('N', cell('bolts'), '', 'Bolts in a row, around the casing'),
+    row('R', cell('rows'), '', 'Rows of bolts'),
+    row('Thread', [choose('thread', THREADS.map((x) => [x.id, x.label]), () => {
+      cl.hole = Number(t().hole.toPrecision(6)); // the thread's clearance hole
+    }), hint('select')], '', liveText(() => `Diameter ${fmt(t().d, 3)} mm, pitch ${fmt(t().pitch, 3)} mm, root diameter ${fmt(rootDiameter(t()), 3)} mm; clearance hole ${fmt(t().hole, 2)} mm`)),
+    row('Bolts', [grade, hint('select')], '', liveText(() => {
+      const g = boltGrade(cl.grade);
+      return g ? `${g.source}: minimum tensile strength ${fmt(g.su, 0)} MPa, yield ${fmt(g.sy, 0)} MPa` : 'Your own bolts: their yield strength as entered.';
+    })),
+    row('S<sub>y</sub>', boltSy, 'MPa', 'Bolt yield strength (minimum)'),
+    row('Shear plane', [choose('threadsInShear', [['yes', 'Through the thread'], ['no', 'Through the shank']]), hint('select')], '', 'Where the bolt crosses from the casing into the closure: the thread, unless the shank reaches into the closure'),
+    row('A<sub>s</sub>', liveOut(() => r().shearArea, 2), 'mm²', 'Bolt area in shear'),
+    section('The joint:'),
+    row('d<sub>h</sub>', cell('hole'), 'mm', 'Hole in the casing (clearance)'),
+    row('e', cell('edge'), 'mm', 'Edge distance: from the casing’s end to the middle of the holes'),
+    row('L<sub>e</sub>', cell('engagement'), 'mm', 'Thread engagement in the closure'),
+    row('s', liveOut(() => r().spacing, 2), 'mm', 'Spacing of the bolts, centre to centre'),
+    row('e/d', liveOut(() => cl.edge / t().d, 2), '', 'Edge distance in bolt diameters (1.5 or more)'),
+    row('s/d', liveOut(() => r().spacing / t().d, 2), '', 'Spacing in bolt diameters (3 or more)'),
+    row('L<sub>e</sub>/d', liveOut(() => cl.engagement / t().d, 2), '', 'Engagement in bolt diameters (1.5 or more)'),
+    section('Materials and design factor:'),
+    row('F<sub>ty</sub> casing', liveOut(() => closureCasing().fty, 1), 'MPa', liveText(() => {
+      const c = closureCasing();
+      return `Casing yield strength: ${c.material ? materialLabel(c.material) : 'your own material'}, at ${fmt(c.temperature, 0)} °C (Casing Design)`;
+    })),
+    row('Closure', [material, hint('select')], '', liveText(() => {
+      const m = casingMaterial(cl.material);
+      return m ? 'Nakka’s table (Casing Design), at room temperature' : 'Your own material: its yield strength as entered.';
+    })),
+    row('F<sub>ty</sub> closure', closureFty, 'MPa', 'Closure yield strength'),
+    row('SF', cell('designFactor'), '', 'Design factor wanted on every check (MIT’s Rocket Team: 2 or more)'),
+    section('The checks, at the design pressure:'),
+    liveRegion(() => closureTable(closureNow())),
+    row('<b class="wb-red">n</b>', liveOut(() => r().factor, 2, { cls: 'red strong' }), '', h('b', {}, 'Safety factor of the joint: its weakest check')),
+    row('<b class="wb-red">P<sub>y</sub></b>', liveOut(() => r().yieldPressure, 2, { cls: 'red strong' }), '<b class="wb-red">MPa</b>', h('b', {}, 'Pressure at which the joint starts to yield')),
+    row('', liveOut(() => r().yieldPressure * PSI_PER_MPA, 0, { cls: 'red' }), 'psi', ''),
+  ];
+  const right = [liveRegion(() => closureDrawings(), 'wb-closure-drawing'), liveRegion(() => closureBox(), 'wb-casing-motor')];
+  return [h('div', { class: 'wb-cols' }, h('div', { class: 'wb-left' }, ...left), h('div', { class: 'wb-right' }, ...right))];
+}
+
+/** The five checks: stress, strength, safety factor and the pressure each yields at. */
+function closureTable(r) {
+  return h('div', { class: 'wb-scroll' }, h('table', { class: 'wb-table wb-closure-table', id: 'closure-checks' },
+    h('thead', {}, h('tr', {}, h('th', {}, 'Check'), h('th', {}, 'Stress, MPa'), h('th', {}, 'Strength, MPa'), h('th', {}, 'Safety factor'), h('th', {}, 'Yields at, MPa'))),
+    h('tbody', {}, ...r.modes.map((m) => h('tr', { class: [m.factor < r.inputs.designFactor ? 'low' : '', m === r.governing ? 'weakest' : ''].join(' ').trim(), 'data-mode': m.id },
+      h('td', {}, m.name), h('td', {}, fmt(m.stress, 1)), h('td', {}, fmt(m.allowable, 1)), h('td', {}, fmt(m.factor, 2)), h('td', {}, fmt(m.pressure, 2)))))));
+}
+
+/** The joint against what it is designed for, the motor and the casing. */
+function closureBox() {
+  let r;
+  try {
+    r = closureNow();
+  } catch {
+    return [];
+  }
+  const cl = model.closure;
+  const weakest = r.governing.name.toLowerCase();
+  const verdict = r.ok ? ['ok', `Holds the design factor: its weakest check, ${weakest}, has a safety factor of ${fmt(r.factor, 2)} (${fmt(cl.designFactor, 2)} wanted).`]
+    : r.factor >= 1 ? ['bad', `Below the design factor: ${weakest} has a safety factor of ${fmt(r.factor, 2)} (${fmt(cl.designFactor, 2)} wanted).`]
+      : ['bad', `It would yield: ${weakest} has a safety factor of ${fmt(r.factor, 2)}, under 1.`];
+  const lines = [
+    h('p', {}, 'Design pressure: ', h('b', {}, MPA_PSI(r.inputs.pressure)), `; force on the ${cl.end === 'nozzle' ? 'nozzle' : 'closure'}: `, h('b', {}, `${fmt(r.force, 0)} N (${fmt(r.force * LBF_PER_N, 0)} lbf)`), '.'),
+    h('p', { class: `wb-verdict ${verdict[0]}`, id: 'closure-verdict' }, verdict[1]),
+    h('p', {}, `The joint starts to yield at ${MPA_PSI(r.yieldPressure)}.`),
+  ];
+  if (!r.ok) lines.push(h('p', {}, `To make ${weakest} stronger: ${STRONGER[r.governing.id]}.`));
+  const peak = motorPeak();
+  if (peak != null && cl.pressureFrom !== 'motor') lines.push(h('p', {}, `At this motor’s peak chamber pressure (${MPA_PSI(peak)}), the joint’s safety factor is ${fmt(r.yieldPressure / peak, 2)}.`));
+  const c = r.casing;
+  lines.push(h('p', {}, `The casing’s design pressure is ${MPA_PSI(c.designPressure)} and its burst pressure ${MPA_PSI(c.burstPressure)}: `,
+    r.yieldPressure < c.burstPressure ? 'the joint yields before the casing would burst.' : 'the joint holds past the casing’s burst pressure.'));
+  return box(null, ...lines);
+}
+
+/** The casing end on with its ring of holes, and one bolt in section, to scale. */
+function closureDrawings() {
+  let r;
+  try {
+    r = closureNow();
+  } catch {
+    return [];
+  }
+  const j = r.inputs;
+  // End on: the casing's wall and the holes around it.
+  const s = 240 / j.do;
+  const end = svgEl('svg', { viewBox: '0 0 300 300', class: 'wb-drawing closure end', role: 'img', 'aria-label': 'The casing end on, with its bolt holes' });
+  end.append(svgEl('circle', { cx: 150, cy: 150, r: (j.do / 2) * s, class: 'wall-ring' }), svgEl('circle', { cx: 150, cy: 150, r: (j.di / 2) * s, class: 'closure-face' }));
+  if (r.dt > 0) end.append(svgEl('circle', { cx: 150, cy: 150, r: (r.dt / 2) * s, class: 'bore' }));
+  const rm = (j.do + j.di) / 4 * s;
+  const tight = r.spacing < 3 * j.d;
+  for (let i = 0; i < j.bolts; i++) {
+    const a = -Math.PI / 2 + (2 * Math.PI * i) / j.bolts;
+    end.append(svgEl('circle', { cx: 150 + rm * Math.cos(a), cy: 150 + rm * Math.sin(a), r: Math.max(1.2, (j.hole / 2) * s), class: tight ? 'hole tight' : 'hole' }));
+  }
+  // In section: the casing's wall along the top, the closure under it, the casing's end at the right.
+  const depth = r.t + j.engagement + 0.8 * j.d;
+  const k = Math.min(290 / (j.edge + 3 * j.d), 120 / (depth + 0.8 * j.d));
+  const x1 = 330;
+  const x0 = 20; // as much of the casing as the drawing has room for
+  const y0 = 46;
+  const xb = x1 - j.edge * k;
+  const sec = svgEl('svg', { viewBox: '0 0 360 200', class: 'wb-drawing closure section', role: 'img', 'aria-label': 'A bolt through the casing wall into the closure, in section' });
+  const head = 0.7 * j.d * k;
+  sec.append(
+    svgEl('rect', { x: x0, y: y0 + r.t * k, width: x1 - x0, height: (j.engagement + 0.8 * j.d) * k, class: 'closure-body' }),
+    svgEl('rect', { x: x0, y: y0, width: x1 - x0, height: r.t * k, class: 'wall-ring' }),
+    svgEl('rect', { x: xb - (j.hole / 2) * k, y: y0, width: j.hole * k, height: r.t * k, class: 'bore' }),
+    svgEl('rect', { x: xb - (j.d / 2) * k, y: y0, width: j.d * k, height: (r.t + j.engagement) * k, class: 'bolt' }),
+    svgEl('rect', { x: xb - 0.8 * j.d * k, y: y0 - head, width: 1.6 * j.d * k, height: head, class: 'bolt' }),
+    // e: from the bolt's axis to the casing's end; Le: the thread in the closure.
+    svgEl('line', { x1: xb, y1: y0 - head - 8, x2: x1, y2: y0 - head - 8, class: 'dim' }),
+    svgEl('line', { x1: x1, y1: y0 - head - 12, x2: x1, y2: y0 + r.t * k, class: 'dim' }),
+    svgEl('line', { x1: xb - (j.d / 2) * k - 6, y1: y0 + r.t * k, x2: xb - (j.d / 2) * k - 6, y2: y0 + (r.t + j.engagement) * k, class: 'dim' }),
+  );
+  const label = (x, y, text, cls = 'dim-label', anchor = 'middle') => {
+    const el = svgEl('text', { x, y, class: cls, 'text-anchor': anchor });
+    el.textContent = text;
+    return el;
+  };
+  sec.append(
+    label((xb + x1) / 2, y0 - head - 12, `e ${fmt(j.edge, 1)}`),
+    label(xb - (j.d / 2) * k - 10, y0 + (r.t + j.engagement / 2) * k + 4, `Le ${fmt(j.engagement, 1)}`, 'dim-label', 'end'),
+    label(x0 + 4, y0 + r.t * k + 14, `Closure (${model.closure.end === 'nozzle' ? 'nozzle' : 'bulkhead'})`, 'part', 'start'),
+    label(x0 + 4, y0 - 6, `Casing wall ${fmt(r.t, 2)} mm`, 'part', 'start'),
+  );
+  return [end, sec, h('div', { class: 'wb-note center' }, `To scale: the casing end on with its ${j.bolts} holes${j.rows > 1 ? ` (in each of ${j.rows} rows)` : ''}, and one bolt in section, the casing’s end at the right (mm).`)];
+}
+// ------------------------------------------------------------------ Bolted Closure: equations and method
+
+function closureMethodSheet() {
+  return [
+    h('h3', { class: 'wb-heading' }, 'Bolted Closure: Equations and Method'),
+    liveRegion(() => closureMethod(), 'wb-method'),
+  ];
+}
+
+/** An equation, with this joint's numbers in it (when it is worked out) and why it is so. */
+function eq(formula, numbers, why) {
+  return h('div', { class: 'wb-eq' }, h('div', { class: 'f', html: formula }), numbers ? h('div', { class: 'n', html: numbers }) : null, why ? h('p', { class: 'why' }, why) : null);
+}
+
+function closureMethod() {
+  let r = null;
+  let error = null;
+  try {
+    r = closureNow();
+  } catch (e) {
+    error = e.message;
+  }
+  const j = r?.inputs;
+  const n = (v, d) => fmt(v, d);
+  const num = (f) => (r ? f() : null);
+  const mode = (id) => r?.modes.find((m) => m.id === id);
+  const metric = thread(closureModel().thread)?.system === 'metric';
+  const checks = [
+    ['boltShear', 'Bolt shear', 'τ<sub>b</sub> = F<sub>b</sub> / A<sub>s</sub>,   n = 0.577 S<sub>y</sub> / τ<sub>b</sub>',
+      () => `τ<sub>b</sub> = ${n(r.perBolt, 1)} / ${n(r.shearArea, 3)} = ${n(mode('boltShear').stress, 1)} MPa;   n = 0.577 × ${n(j.boltSy, 1)} / ${n(mode('boltShear').stress, 1)} = <b>${n(mode('boltShear').factor, 2)}</b>`,
+      'Each bolt is cut across where it passes from the casing into the closure. A metal yields in shear at about 0.577 of its tensile yield strength (the distortion-energy theory).'],
+    ['casingBearing', 'Bearing on the casing', 'σ<sub>br</sub> = F<sub>b</sub> / (d · t),   n = F<sub>ty,casing</sub> / σ<sub>br</sub>',
+      () => `σ<sub>br</sub> = ${n(r.perBolt, 1)} / (${n(j.d, 3)} × ${n(r.t, 3)}) = ${n(mode('casingBearing').stress, 1)} MPa;   n = ${n(j.casingFty, 1)} / ${n(mode('casingBearing').stress, 1)} = <b>${n(mode('casingBearing').factor, 2)}</b>`,
+      'The bolt presses on the side of its hole in the casing wall, over its projected area (the bolt’s diameter by the wall’s thickness): the hole stretches oval when this passes the casing’s yield strength. In a thin wall this is often the weakest check.'],
+    ['tearOut', 'Casing tear-out', 'τ<sub>to</sub> = F / (2 · N · t · (e − d<sub>h</sub>/2)),   n = 0.577 F<sub>ty,casing</sub> / τ<sub>to</sub>',
+      () => `τ<sub>to</sub> = ${n(r.force, 0)} / (2 × ${j.bolts} × ${n(r.t, 3)} × ${n(r.tearLength, 3)}) = ${n(mode('tearOut').stress, 1)} MPa;   n = 0.577 × ${n(j.casingFty, 1)} / ${n(mode('tearOut').stress, 1)} = <b>${n(mode('tearOut').factor, 2)}</b>`,
+      'Each bolt can push out the strip of casing between its hole and the casing’s end, shearing it along two lines. Their length is taken from the edge of the hole (e − dₕ/2, the clear distance of AISC 360 J3.10), not from its middle: the safer way. As in MIT’s calculation, one ring of bolts takes the whole load.'],
+    ['netTension', 'Casing net tension', 'σ<sub>nt</sub> = F / (π/4 · (D<sub>o</sub><sup>2</sup> − D<sub>i</sub><sup>2</sup>) − N · d<sub>h</sub> · t),   n = F<sub>ty,casing</sub> / σ<sub>nt</sub>',
+      () => `σ<sub>nt</sub> = ${n(r.force, 0)} / ${n(r.netArea, 2)} = ${n(mode('netTension').stress, 1)} MPa;   n = ${n(j.casingFty, 1)} / ${n(mode('netTension').stress, 1)} = <b>${n(mode('netTension').factor, 2)}</b>`,
+      'The casing carries the whole force along its length; across the ring of holes, the holes take away part of its section.'],
+    ['closureBearing', 'Bearing in the closure', 'σ<sub>bc</sub> = F<sub>b</sub> / (d · L<sub>e</sub>),   n = F<sub>ty,closure</sub> / σ<sub>bc</sub>',
+      () => `σ<sub>bc</sub> = ${n(r.perBolt, 1)} / (${n(j.d, 3)} × ${n(j.engagement, 3)}) = ${n(mode('closureBearing').stress, 1)} MPa;   n = ${n(j.closureFty, 1)} / ${n(mode('closureBearing').stress, 1)} = <b>${n(mode('closureBearing').factor, 2)}</b>`,
+      'The bolt presses the same way on its threaded hole in the closure, over the bolt’s diameter by the depth of thread engaged.'],
+  ];
+  const nozzle = closureModel().end === 'nozzle';
+  return [
+    ...(error ? [h('div', { class: 'wb-error', id: 'method-error' }, `The numbers show here once the joint can be worked out. ${error}`)] : []),
+    h('h4', {}, 'How the calculator works'),
+    h('p', {}, 'Chamber pressure pushes the forward closure (or the nozzle) out of the casing. Radial bolts through the casing wall into the closure hold it: each bolt is loaded across its length (in shear), the way Shigley treats a bolted joint loaded in shear. Such a joint can give way in five places, and the calculator checks each one: the bolts shear off; a bolt crushes the edge of its hole in the casing (bearing); a bolt tears the casing out between its hole and the casing’s end; the casing breaks across its ring of holes; or a bolt crushes its threaded hole in the closure.'),
+    h('p', {}, 'For each, it works out the stress at the design pressure, and the strength of the material in that kind of loading: its yield strength, the stress at which it stretches for good (0.577 of it in shear). The safety factor is the strength divided by the stress. A joint is as strong as its weakest place, so the smallest of the five safety factors is the joint’s: it holds the design factor you ask for if it is at least that.'),
+    h('p', {}, 'Every stress is the pressure times a number set by the joint’s shape, size and number of bolts. So the pressure at which the weakest place starts to yield is simply the design pressure times the smallest safety factor; it does not depend on the design pressure chosen.'),
+    h('h4', {}, `The equations${r ? ', with this joint’s numbers' : ''} (mm, MPa, N)`),
+    eq(nozzle ? '1. &nbsp;A = π/4 · (D<sub>i</sub><sup>2</sup> − D<sub>t</sub><sup>2</sup>)' : '1. &nbsp;A = π/4 · D<sub>i</sub><sup>2</sup>',
+      num(() => (nozzle ? `A = π/4 × (${n(j.di, 2)}² − ${n(r.dt, 2)}²) = ${n(r.area, 1)} mm²` : `A = π/4 × ${n(j.di, 2)}² = ${n(r.area, 1)} mm²`)),
+      nozzle ? 'The pressure pushes the nozzle out by all of the bore but the throat, where the gas leaves (an upper bound: the pressure falls through the converging part).' : 'The pressure pushes the forward closure out by the whole bore of the casing.'),
+    eq('2. &nbsp;F = P · A', num(() => `F = ${n(j.pressure, 3)} × ${n(r.area, 1)} = ${n(r.force, 0)} N (${n(r.force * LBF_PER_N, 0)} lbf)`), 'The force on the closure: pressure times area (MPa × mm² = N).'),
+    eq('3. &nbsp;F<sub>b</sub> = F / (N · R)', num(() => `F<sub>b</sub> = ${n(r.force, 0)} / (${j.bolts} × ${j.rows}) = ${n(r.perBolt, 1)} N`),
+      'The force on each bolt, the bolts sharing it equally. (In a real joint the holes’ tolerances let a few bolts take more than their share: one reason for a design factor.)'),
+    eq(j?.threadsInShear === false ? '4. &nbsp;A<sub>s</sub> = π/4 · d<sup>2</sup>' : `4. &nbsp;d<sub>r</sub> = d − ${metric ? '1.226869' : '1.299038'} · p,   A<sub>s</sub> = π/4 · d<sub>r</sub><sup>2</sup>`,
+      num(() => (j.threadsInShear ? `d<sub>r</sub> = ${n(j.d, 3)} − ${metric ? '1.226869' : '1.299038'} × ${n(thread(closureModel().thread).pitch, 4)} = ${n(r.root, 4)} mm;   A<sub>s</sub> = ${n(r.shearArea, 3)} mm²` : `A<sub>s</sub> = π/4 × ${n(j.d, 3)}² = ${n(r.shearArea, 3)} mm²`)),
+      'The bolt’s area in shear: where the thread crosses the joint, only the core of the bolt inside the thread’s roots (its root diameter, as Shigley’s Tables 8-1 and 8-2 work it out from the pitch p); the whole shank where the unthreaded shank does.'),
+    ...checks.map(([id, title, formula, numbers, why], i) => eq(`${5 + i}. &nbsp;<b>${title}</b>: &nbsp;${formula}`, num(numbers), why)),
+    eq('10. &nbsp;n = min(n<sub>bolt shear</sub>, n<sub>bearing</sub>, n<sub>tear-out</sub>, n<sub>net tension</sub>, n<sub>closure</sub>),   P<sub>y</sub> = P · n',
+      num(() => `n = <b>${n(r.factor, 2)}</b> (${r.governing.name.toLowerCase()});   P<sub>y</sub> = ${n(j.pressure, 3)} × ${n(r.factor, 4)} = <b>${n(r.yieldPressure, 2)} MPa</b> (${n(r.yieldPressure * PSI_PER_MPA, 0)} psi);   ${r.ok ? `n ≥ SF (${n(j.designFactor, 2)}): it holds the design factor` : `n &lt; SF (${n(j.designFactor, 2)}): below the design factor`}`),
+      'The joint’s safety factor, and the pressure at which its weakest place starts to yield.'),
+    eq('11. &nbsp;s = π · (D<sub>o</sub> + D<sub>i</sub>)/2 / N;   e/d ≥ 1.5,   s/d ≥ 3,   L<sub>e</sub>/d ≥ 1.5',
+      num(() => `s = π × ${n((j.do + j.di) / 2, 2)} / ${j.bolts} = ${n(r.spacing, 2)} mm;   e/d = ${n(j.edge / j.d, 2)},   s/d = ${n(r.spacing / j.d, 2)},   L<sub>e</sub>/d = ${n(j.engagement / j.d, 2)}`),
+      'Rules from experience the sheet checks too: bolts at least 1.5 diameters from the casing’s end keep the holes from tearing out (Shigley; MIT’s minimum is 1.25); at least 3 diameters apart (AISC 360 J3.3 prefers 3, and asks at least 2⅔); and threaded at least 1.5 diameters deep in an aluminum closure (MIT’s Rocket Team).'),
+    h('h4', {}, 'What it assumes'),
+    h('ul', {},
+      h('li', {}, 'A steady load at the design pressure: no shock from ignition, and no fatigue from many firings.'),
+      h('li', {}, 'The bolts share the load equally, and the holes are drilled true. With several rows, tear-out and net tension are checked at one row taking the whole load, as MIT’s calculation does.'),
+      h('li', {}, 'Bearing is checked against the yield strength, as Shigley and MIT do: holes carry more in bearing before they fail, so this is on the safe side.'),
+      h('li', {}, 'The bolts’ tightening (preload) is not counted on: radial bolts hold the closure by shear, not by clamping it.'),
+      h('li', {}, 'No stress concentration around the holes, and the casing’s hoop stress there is not added in: the design factor covers them.'),
+      h('li', {}, 'The casing’s strength is Casing Design’s, at its temperature; the closure’s is at room temperature.'),
+      h('li', {}, 'Bolt strengths are the standards’ minimums. Bolts of unknown origin may be far weaker: buy them to a standard.')),
+    h('p', { class: 'wb-note warn' }, 'Predictions, not guarantees. Pressure-test the casing with its closures and bolts with water (a hydrostatic test, safely above the design pressure) before a static fire, as MIT’s Rocket Team requires of every pressure vessel.'),
+    h('h4', {}, 'References'),
+    h('ol', { class: 'wb-refs' },
+      h('li', {}, 'R. G. Budynas and J. K. Nisbett, ', h('i', {}, 'Shigley’s Mechanical Engineering Design'), ' (McGraw-Hill): chapter 8, “Bolted and Riveted Joints Loaded in Shear” (the ways such a joint fails, and 1.5 diameters from an edge); Tables 8-1 and 8-2 (thread root diameters and areas); chapter 5 (shear yield strength 0.577 Sy, distortion energy).'),
+      h('li', {}, 'MIT Rocket Team, ', h('a', { href: 'https://wikis.mit.edu/confluence/display/RocketTeam/Lecture+5%3A+Hardware+Design+of+Cases+and+Bolts', target: '_blank', rel: 'noopener' }, 'Lecture 5: Hardware Design of Cases and Bolts'),
+        ' (the radial bolt calculation: the closure’s force from the chamber pressure, bearing, shear and net tension of the case, a factor of safety of 2 or more, and an edge distance of at least 1.25 diameters), and its ', h('a', { href: 'https://wikis.mit.edu/confluence/display/RocketTeam/Rocket+Team+Bolt+Specifications', target: '_blank', rel: 'noopener' }, 'bolt specifications'), ' (thread engagement of at least 1.5 diameters).'),
+      h('li', {}, 'AISC 360, ', h('i', {}, 'Specification for Structural Steel Buildings'), ': J3.3 (spacing of at least 2⅔ diameters, 3 preferred) and J3.10 (tear-out over the clear distance from the hole’s edge to the material’s edge).'),
+      h('li', {}, 'Bolt strengths: ISO 898-1 (classes 4.6 to 12.9), ISO 3506-1 (stainless steel), SAE J429 (grades 2, 5 and 8), ASTM A574 (socket head cap screws). Threads: ISO 261 and ASME B1.1; clearance holes: ISO 273 (medium) and normal-fit drills for inch bolts.'),
+      h('li', {}, 'Richard Nakka, CASING.XLS: the casing and closure materials, and the casing’s strength when hot (Casing Design).')),
+  ];
+}
+
 function outputSheet() {
   const e = model.eng;
   const engRows = [
@@ -1270,6 +1650,7 @@ function modelOf(r) {
     eng: { ...base.eng, ...saved.eng },
     grain: saved.grain ?? base.grain,
     ...(saved.casing ? { casing: { ...suggestedCasing(saved.chamber?.diameter ?? base.chamber.diameter), ...saved.casing } } : {}),
+    ...(saved.closure ? { closure: { ...defaultClosure(), ...saved.closure } } : {}),
   };
 }
 

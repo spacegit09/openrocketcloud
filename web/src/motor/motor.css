@@ -197,3 +197,32 @@ body.workbook-page { height: 100vh; display: flex; flex-direction: column; overf
 .wb-verdict.ok { color: var(--ok, #15803d); }
 .wb-verdict.bad { color: var(--srm-red); }
 .wb-casing-motor .wb-actions { margin-top: 8px; }
+
+/* ---------------------------------------------------------------- Bolted Closure (src/motor/closure.js) */
+.wb-closure-table { margin: 4px 0 10px; }
+.wb-closure-table td { text-align: right; }
+.wb-closure-table tr.low td { color: var(--srm-red); }
+.wb-closure-table tr.weakest td { font-weight: 700; }
+.wb-closure-drawing { display: grid; gap: 8px; justify-items: center; }
+.wb-drawing.closure.end { width: min(230px, 100%); }
+.wb-drawing.closure.section { width: min(440px, 100%); }
+.wb-drawing.closure .wall-ring { fill: var(--muted); }
+.wb-drawing.closure .closure-face { fill: color-mix(in srgb, var(--srm-blue) 14%, var(--srm-paper)); }
+.wb-drawing.closure .closure-body { fill: color-mix(in srgb, var(--srm-blue) 14%, var(--srm-paper)); stroke: var(--srm-ink); stroke-width: 1; }
+.wb-drawing.closure .bore { fill: var(--srm-paper); }
+.wb-drawing.closure .hole { fill: var(--srm-paper); stroke: var(--srm-ink); stroke-width: 1; }
+.wb-drawing.closure .hole.tight { stroke: var(--srm-red); stroke-width: 1.5; }
+.wb-drawing.closure .bolt { fill: color-mix(in srgb, var(--srm-ink) 45%, var(--srm-paper)); stroke: var(--srm-ink); stroke-width: 1; }
+.wb-drawing.closure .dim { stroke: var(--srm-red); stroke-width: 1; }
+.wb-drawing.closure text.dim-label { fill: var(--srm-red); font-size: 12px; }
+.wb-drawing.closure text.part { fill: var(--srm-ink); font-size: 11.5px; }
+.wb-method { max-width: 900px; }
+.wb-method h4 { color: var(--srm-label); margin: 18px 0 6px; font-size: 14px; }
+.wb-method p, .wb-method li { line-height: 1.5; }
+.wb-method ul, .wb-method ol { padding-left: 22px; }
+.wb-eq { border-left: 3px solid var(--srm-input-border); padding: 4px 0 4px 12px; margin: 10px 0; }
+.wb-eq .f { font: 15px/1.6 "Times New Roman", Georgia, serif; white-space: pre-wrap; }
+.wb-eq .n { color: var(--srm-input); font-variant-numeric: tabular-nums; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wb-eq .why { color: var(--muted); margin: 4px 0 0; font-size: 12.5px; }
+.wb-refs li { margin-bottom: 4px; }
+.wb-refs a { color: var(--srm-input); }

@@ -193,7 +193,7 @@ as the spreadsheet does, in `web/src/motor/srm.js`; `web/test/srm.test.mjs` chec
 values saved in SRM_2023.xls, and `web/test/motor-e2e.mjs` checks that JSRM in the browser answers as
 JSRM in Java (`web/test/fixtures/jsrm-native.json`); `web/test/motor-edges-e2e.mjs` goes through
 every feature and edge case as people use the page (cells, each grain's limits, JSRM's errors in
-plain words, the casing, saving, the motor file, "Use in OpenRocket", the list of motors, phones,
+plain words, the casing, the bolted closure, saving, the motor file, "Use in OpenRocket", the list of motors, phones,
 dark mode). Grains are SRM's hollow cylinder (BATES) and
 METEOR's other shapes (C-slot, end burner, finocyl, moon burner, rod and tube, star), whose geometry
 is JSRM's, not SRM's. Motors are saved sealed (`MotorDesign` records, `motorDesigns` function),
@@ -212,6 +212,27 @@ his example tube around the chamber; after that, every worksheet warns when the 
 pressure passes the casing's design or burst pressure. Two buttons carry the casing into the motor:
 its inside diameter into the chamber's (and its outside into the motor file's diameter), and the
 highest of SRM's target pressures at or under its design pressure into the throat's target.
+
+**Bolted Closure**, the third choice at the top, works out the radial bolts that hold the forward
+closure (bulkhead) or the nozzle in the casing, in `web/src/motor/closure.js`, as a bolted joint
+loaded in shear (Budynas and Nisbett, *Shigley's Mechanical Engineering Design*, ch. 8) with the load
+and conventions of the MIT Rocket Team's radial bolt calculation ([Lecture 5: Hardware Design of
+Cases and Bolts](https://wikis.mit.edu/confluence/display/RocketTeam/Lecture+5%3A+Hardware+Design+of+Cases+and+Bolts)).
+The force is the design pressure (the motor's peak chamber pressure, the casing's design or burst
+pressure, or one's own) on the bore, less the throat for a nozzle, shared by the bolts. Five checks,
+each a stress against its material's yield strength (0.577 of it in shear): bolt shear on the
+thread's root area (Shigley's Tables 8-1 and 8-2), bearing on the casing wall, casing tear-out over
+the clear distance from the hole to the casing's end (AISC 360 J3.10), the casing's net tension
+through the ring of holes, and bearing in the closure's threads. The smallest safety factor is the
+joint's, against a design factor (2 by default, MIT's), and the pressure it yields at is the design
+pressure times it. It cautions below 1.5 bolt diameters from the end, 3 apart (AISC 360 J3.3) and
+1.5 deep in the closure. The casing comes from Casing Design; bolts from ISO 898-1, ISO 3506-1, SAE
+J429 and ASTM A574 (metric and Unified threads, with clearance holes); the closure's material from
+Nakka's table. Its second tab at the bottom, "Equations and method", sets out every equation with
+the joint's numbers in it, what it assumes and its references. Once anything on its sheet is
+changed, every worksheet warns when the joint at the motor's peak pressure is below its design
+factor. `web/test/closure.test.mjs` checks it against Shigley's thread tables, MIT's example and a
+joint worked by hand; `web/test/motor-edges-e2e.mjs` goes through the sheet.
 
 The calculation runs in each visitor's browser, so more people do not load the server: a visit
 asks it for the sign-in, the plan and the motors only (measured: 50 requests at once take as long

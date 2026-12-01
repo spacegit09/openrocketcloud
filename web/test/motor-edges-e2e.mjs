@@ -25,6 +25,8 @@ import { designsApi, motorDesignsApi, motorsApi } from '../base44/shared/api.js'
 import { billingApi, OPEN_ACTIONS, requirePlan } from '../base44/shared/billing.js';
 import { readMotor, readMotorDesign, sealer } from '../base44/shared/sealed.js';
 import { readMotorFile } from '../../server/src/motors.js';
+import { casingResult, suggestedCasing } from '../src/motor/casing.js';
+import { closureDesign, closureInputs, defaultClosure } from '../src/motor/closure.js';
 import { guardDevReloads } from './dev-reload-guard.mjs';
 import { fakeDb } from './fake-base44.mjs';
 
@@ -140,13 +142,23 @@ const setCells = (page, changes) => page.evaluate((changes) => {
 /** Cells given values, then the calculation. */
 const edit = (page, changes) => next(page, () => setCells(page, changes));
 const values = (page, labels) => page.evaluate((labels) => labels.map((l) => document.querySelector(`[aria-label="${l}"]`)?.value), labels);
-/** A design (Motor Design, Casing Design: at the top) or one of Motor Design's worksheets (at the bottom). */
+/**
+ * A design (Motor Design, Casing Design, Bolted Closure: at the top; Bolted Closure on its own sheet,
+ * which has that name at the bottom too), or a sheet at the bottom: the one shown now (Bolted
+ * Closure's), else one of Motor Design's worksheets.
+ */
 const tab = (page, label) => page.evaluate((label) => {
   const views = [...document.querySelectorAll('#views button')];
   const top = views.find((b) => b.textContent === label);
-  if (top) return top.click();
+  const bottom = () => [...document.querySelectorAll('#tabs button')].find((b) => b.textContent === label);
+  if (top) {
+    top.click();
+    if (!document.querySelector('#tabs').hidden) bottom()?.click();
+    return;
+  }
+  if (!document.querySelector('#tabs').hidden && bottom()) return bottom().click();
   views.find((b) => b.dataset.view === 'motor').click();
-  [...document.querySelectorAll('#tabs button')].find((b) => b.textContent === label).click();
+  bottom().click();
 }, label);
 const shape = (page, type) => edit(page, [['grain.type', type]]);
 /** A new motor (SRM_2023's example), worked out: each check starts from it. */
@@ -349,15 +361,16 @@ try {
     await fresh(page);
     const r = await accepted(page, [['grain.outerDiameter', '69']]);
     assert.match(r.status, /^[A-Z]\d+ ·/);
-    for (const [label, file] of [['Pressure', 'pressure'], ['Performance', 'performance'], ['Nozzle Design', 'nozzle'], ['Casing Design', 'casing'], ['Output', 'output'], ['Propellant data', 'propellants'], ['Data and Kn', 'data']]) {
+    for (const [label, file] of [['Pressure', 'pressure'], ['Performance', 'performance'], ['Nozzle Design', 'nozzle'], ['Casing Design', 'casing'], ['Bolted Closure', 'closure'],
+      ['Equations and method', 'closure-method'], ['Output', 'output'], ['Propellant data', 'propellants'], ['Data and Kn', 'data']]) {
       await tab(page, label);
-      const drawn = await page.$$eval('#sheet .mt-chart, #sheet .wb-table, #sheet .wb-drawing, #sheet .wb-summary', (els) => els.length);
+      const drawn = await page.$$eval('#sheet .mt-chart, #sheet .wb-table, #sheet .wb-drawing, #sheet .wb-summary, #sheet .wb-eq .n', (els) => els.length);
       assert.ok(drawn > 0, `${label}: nothing drawn`);
       if (file === 'data') await page.screenshot({ path: join(out, 'motor-edge-data.png') });
     }
     // Not worked out: the error on every worksheet, and nothing else missing.
     await edit(page, [['grain.segments', '0']]);
-    for (const label of ['Pressure', 'Performance', 'Nozzle Design', 'Casing Design', 'Output', 'Data and Kn']) {
+    for (const label of ['Pressure', 'Performance', 'Nozzle Design', 'Casing Design', 'Bolted Closure', 'Equations and method', 'Output', 'Data and Kn']) {
       await tab(page, label);
       assert.match(await page.$eval('#wb-error', (el) => (el.hidden ? '' : el.textContent)), /Enter the number of segments/, label);
     }
@@ -445,11 +458,11 @@ try {
       tabs: document.querySelector('#tabs').hidden ? null : [...document.querySelectorAll('#tabs button')].map((b) => b.textContent).join(' | '),
       heading: document.querySelector('#sheet .wb-heading')?.textContent,
     }));
-    assert.deepEqual(await layout(), { views: 'Motor Design* | Casing Design', tabs: 'Data and Kn | Pressure | Performance | Nozzle Design | Output | Propellant data', heading: 'Basic Data and Kn Calculation' });
+    assert.deepEqual(await layout(), { views: 'Motor Design* | Casing Design | Bolted Closure', tabs: 'Data and Kn | Pressure | Performance | Nozzle Design | Output | Propellant data', heading: 'Basic Data and Kn Calculation' });
     await tab(page, 'Casing Design');
-    assert.deepEqual(await layout(), { views: 'Motor Design | Casing Design*', tabs: null, heading: 'Motor Casing Design' });
+    assert.deepEqual(await layout(), { views: 'Motor Design | Casing Design* | Bolted Closure', tabs: null, heading: 'Motor Casing Design' });
     await tab(page, 'Motor Design'); // back to the worksheet it was on
-    assert.deepEqual(await layout(), { views: 'Motor Design* | Casing Design', tabs: 'Data and Kn | Pressure | Performance | Nozzle Design | Output | Propellant data', heading: 'Basic Data and Kn Calculation' });
+    assert.deepEqual(await layout(), { views: 'Motor Design* | Casing Design | Bolted Closure', tabs: 'Data and Kn | Pressure | Performance | Nozzle Design | Output | Propellant data', heading: 'Basic Data and Kn Calculation' });
     await tab(page, 'Pressure');
     await tab(page, 'Casing Design');
     await tab(page, 'Motor Design');
@@ -459,12 +472,12 @@ try {
     await page.waitForFunction(() => document.querySelector('#tabs button[data-sheet="output"]').classList.contains('needs'), { timeout: 20_000 });
     assert.equal((await layout()).heading, 'Motor Output Data', 'taken to the Output sheet');
     await tab(page, 'Casing Design');
-    assert.equal((await layout()).views, 'Motor Design• | Casing Design*');
+    assert.equal((await layout()).views, 'Motor Design• | Casing Design* | Bolted Closure');
     // From the casing, the motor file needs its details: to Motor Design's Output sheet.
     await page.click('#download-eng');
     await page.waitForFunction(() => document.querySelector('#views button[data-view="motor"]').classList.contains('active'), { timeout: 20_000 });
     assert.equal((await layout()).heading, 'Motor Output Data');
-    assert.equal((await layout()).views, 'Motor Design* | Casing Design');
+    assert.equal((await layout()).views, 'Motor Design* | Casing Design | Bolted Closure');
     await tab(page, 'Data and Kn');
   });
 
@@ -588,6 +601,166 @@ try {
     assert.equal(r.kind, 'ok', r.error);
   });
 
+  /** The Bolted Closure sheet as shown: its values (full numbers), checks, notes, verdict and the warnings. */
+  const closureOut = (page) => page.evaluate(() => {
+    const row = (sym) => [...document.querySelectorAll('#sheet .wb-row')].find((r) => r.querySelector('.wb-sym')?.textContent === sym);
+    const num = (sym) => {
+      const el = row(sym)?.querySelector('.wb-out');
+      return el?.title ? Number(el.title) : null;
+    };
+    const text = (sel) => document.querySelector(sel)?.textContent ?? '';
+    const banner = document.querySelector('#wb-error');
+    return {
+      p: num('P'), force: num('F'), perBolt: num('Fb'), area: num('A'), dt: num('Dt'), n: row('n')?.querySelector('.wb-out')?.textContent ?? null, py: num('Py'),
+      checks: Object.fromEntries([...document.querySelectorAll('#closure-checks tbody tr')].map((tr) => [tr.dataset.mode, [...tr.cells].slice(1).map((c) => c.textContent)])),
+      weakest: document.querySelector('#closure-checks tr.weakest')?.dataset.mode ?? null,
+      error: text('#closure-error'), notes: text('#closure-notes'), verdict: text('#closure-verdict'),
+      status: text('#status'), kind: document.querySelector('#status').dataset.kind, banner: banner.hidden ? '' : banner.textContent,
+    };
+  });
+  /** The same joint worked out here (src/motor/closure.js), for the motor's peak pressure `peak`. */
+  const closureHere = (cl, { peak, casing = suggestedCasing(75), throat = null }) => {
+    const c = { ...casingResult(casing), outerDiameter: casing.outerDiameter };
+    return closureDesign(closureInputs({ ...defaultClosure(), ...cl }, { casing: c, peak, throat }).inputs);
+  };
+  const closureValues = (page) => values(page, ['closure.end', 'closure.pressureFrom', 'closure.bolts', 'closure.rows', 'closure.thread', 'closure.grade', 'closure.sy',
+    'closure.threadsInShear', 'closure.hole', 'closure.edge', 'closure.engagement', 'closure.material', 'closure.fty', 'closure.designFactor']);
+
+  await check('Bolted Closure: its sheet and its equations, at the top and the bottom', async () => {
+    await fresh(page);
+    const n0 = await finished(page);
+    const layout = () => page.evaluate(() => ({
+      views: [...document.querySelectorAll('#views button')].map((b) => `${b.textContent}${b.classList.contains('active') ? '*' : ''}`).join(' | '),
+      tabs: document.querySelector('#tabs').hidden ? null : [...document.querySelectorAll('#tabs button')].map((b) => `${b.textContent}${b.classList.contains('active') ? '*' : ''}`).join(' | '),
+      heading: document.querySelector('#sheet .wb-heading')?.textContent,
+    }));
+    await tab(page, 'Bolted Closure');
+    assert.deepEqual(await layout(), { views: 'Motor Design | Casing Design | Bolted Closure*', tabs: 'Bolted Closure* | Equations and method', heading: 'Bolted Closure Design' });
+    assert.deepEqual(await closureValues(page), ['forward', 'motor', '8', '1', 'M5', 'iso-8.8', '640', 'yes', '5.5', '8', '8', '6061-t6', '241.325', '2']);
+    const c = await closureOut(page);
+    // The motor's peak chamber pressure, on Nakka's example tube around the 75 mm chamber: as worked out here.
+    assert.ok(c.p > 1 && c.p < 20, `P ${c.p}`);
+    const here = closureHere({}, { peak: c.p });
+    assert.ok(Math.abs(c.force - here.force) < 1e-6 * here.force, `F ${c.force} vs ${here.force}`);
+    for (const m of here.modes) assert.deepEqual(c.checks[m.id], [m.stress.toFixed(1), m.allowable.toFixed(1), m.factor.toFixed(2), m.pressure.toFixed(2)], m.id);
+    assert.equal(c.weakest, 'casingBearing');
+    assert.equal(c.n, here.factor.toFixed(2));
+    assert.match(c.verdict, /^It would yield: bearing on the casing has a safety factor of 0\.\d\d, under 1\.$/);
+    assert.match(c.notes, /casing wall is thinner than half a bolt diameter/);
+    assert.equal(c.banner, '', 'a suggested closure warns nowhere');
+    assert.equal(await page.$$eval('#sheet .wb-drawing.closure', (els) => els.length), 2, 'drawn: end on and in section');
+    await page.screenshot({ path: join(out, 'motor-edge-closure.png') });
+    // Its equations, with this joint's numbers.
+    await tab(page, 'Equations and method');
+    assert.deepEqual(await layout(), { views: 'Motor Design | Casing Design | Bolted Closure*', tabs: 'Bolted Closure | Equations and method*', heading: 'Bolted Closure: Equations and Method' });
+    const method = await page.$eval('#sheet', (el) => el.textContent);
+    assert.match(method, new RegExp(`F = ${c.p.toFixed(3).replace('.', '\\.')} × 4417\\.9 = ${Math.round(here.force)} N`));
+    assert.match(method, /dr = 5\.000 − 1\.226869 × 0\.8000 = 4\.0185 mm/);
+    assert.match(method, new RegExp(`n = ${here.factor.toFixed(2)} \\(bearing on the casing\\)`));
+    assert.match(method, /Shigley’s Mechanical Engineering Design/);
+    assert.equal(await page.$$eval('#sheet .wb-refs a[href^="https://wikis.mit.edu/"]', (els) => els.length), 2);
+    assert.equal(await page.$$eval('#sheet .wb-eq', (els) => els.length), 11);
+    await page.screenshot({ path: join(out, 'motor-edge-closure-method.png') });
+    // Away and back: each design keeps its own sheet.
+    await tab(page, 'Pressure');
+    assert.equal((await layout()).heading, 'Rocket Motor chamber pressure');
+    await page.click('#views button[data-view="closure"]');
+    assert.equal((await layout()).tabs, 'Bolted Closure | Equations and method*');
+    await tab(page, 'Motor Design');
+    assert.equal((await layout()).tabs, 'Data and Kn | Pressure* | Performance | Nozzle Design | Output | Propellant data');
+    assert.equal(await finished(page), n0, 'no calculation from the closure');
+  });
+
+  await check('Bolted Closure: changed, warned of on every sheet, until it holds', async () => {
+    await tab(page, 'Bolted Closure');
+    const peak = (await closureOut(page)).p;
+    await setCells(page, [['closure.bolts', '12']]);
+    let c = await closureOut(page);
+    assert.equal(c.checks.casingBearing[2], closureHere({ bolts: 12 }, { peak }).modes[1].factor.toFixed(2));
+    assert.match(c.status, / · bolted closure below its design factor$/);
+    assert.equal(c.kind, 'warn');
+    assert.match(c.banner, /^Warning: At the motor’s peak chamber pressure \([\d.]+ MPa\), the bolted closure’s weakest check \(bearing on the casing\) has a safety factor of 0\.\d\d, below its design factor of 2\.00: it would yield\./);
+    for (const label of ['Data and Kn', 'Output', 'Casing Design', 'Bolted Closure']) {
+      await tab(page, label);
+      assert.match((await closureOut(page)).banner, /the bolted closure’s weakest check/, label);
+    }
+    // A design pressure of one's own holds; the motor's peak, still not: still warned of.
+    await setCells(page, [['closure.pressureFrom', 'entered']]);
+    await setCells(page, [['closure.pressure', '2']]);
+    c = await closureOut(page);
+    assert.equal(c.p, null, 'entered, not worked out');
+    assert.match(c.verdict, /^Holds the design factor: its weakest check, bearing on the casing, has a safety factor of 2\.71 \(2\.00 wanted\)\.$/);
+    assert.match(c.banner, /the bolted closure’s weakest check/);
+    // A thicker, stronger casing and 12 M6 bolts: it holds at the motor's peak, and the warning goes.
+    await tab(page, 'Casing Design');
+    await setCells(page, [['casing.material', '4130-n'], ['casing.outerDiameter', '81'], ['casing.wall', '3']]);
+    await tab(page, 'Bolted Closure');
+    await setCells(page, [['closure.pressureFrom', 'motor']]);
+    await setCells(page, [['closure.thread', 'M6']]);
+    assert.deepEqual(await values(page, ['closure.hole']), ['6.6'], 'the thread’s clearance hole');
+    await setCells(page, [['closure.edge', '12'], ['closure.engagement', '12']]);
+    c = await closureOut(page);
+    const strong = closureHere({ bolts: 12, thread: 'M6', hole: 6.6, edge: 12, engagement: 12 }, { peak, casing: { ...suggestedCasing(75), material: '4130-n', outerDiameter: 81, wall: 3, fty: 75 * 6.895, ftu: 95 * 6.895 } });
+    assert.equal(c.n, strong.factor.toFixed(2));
+    assert.equal(strong.ok, true);
+    assert.equal(c.weakest, 'boltShear');
+    assert.match(c.verdict, /^Holds the design factor: its weakest check, bolt shear/);
+    assert.equal(c.notes, '', 'nothing to caution');
+    assert.equal(c.banner, '');
+    assert.equal(c.kind, 'ok');
+    assert.doesNotMatch(c.status, /closure/);
+  });
+
+  await check('Bolted Closure: the design pressure from the motor, the casing or one’s own; the nozzle', async () => {
+    let c;
+    await setCells(page, [['closure.pressureFrom', 'casing']]);
+    const casing = casingResult({ ...suggestedCasing(75), material: '4130-n', outerDiameter: 81, wall: 3, fty: 75 * 6.895, ftu: 95 * 6.895 });
+    assert.ok(Math.abs((await closureOut(page)).p - casing.designPressure) < 1e-9, 'the casing’s design pressure');
+    await setCells(page, [['closure.pressureFrom', 'burst']]);
+    c = await closureOut(page);
+    assert.ok(Math.abs(c.p - casing.burstPressure) < 1e-9, 'its burst pressure');
+    await setCells(page, [['closure.pressureFrom', 'motor']]);
+    const fwd = await closureOut(page);
+    await setCells(page, [['closure.end', 'nozzle']]);
+    c = await closureOut(page);
+    assert.ok(c.dt > 5 && c.dt < 75, `throat ${c.dt}`);
+    assert.ok(Math.abs(c.area - Math.PI / 4 * (75 ** 2 - c.dt ** 2)) < 1e-6, 'the bore less the throat');
+    assert.ok(c.force < fwd.force);
+    assert.ok(Math.abs(c.py - fwd.py * (75 ** 2) / (75 ** 2 - c.dt ** 2)) < 1e-6 * c.py, 'the nozzle yields at more, by the areas');
+    await setCells(page, [['closure.end', 'forward']]);
+  });
+
+  await check('Bolted Closure: what a joint cannot be, and its cautions', async () => {
+    const said = async (changes, key, re) => {
+      await setCells(page, changes);
+      const c = await closureOut(page);
+      assert.match(c[key], re, `${JSON.stringify(changes)}: ${c.error || c.notes}`);
+      return c;
+    };
+    await said([['closure.hole', '5']], 'error', /hole in the casing is narrower than the bolt/);
+    await said([['closure.hole', '6.6'], ['closure.edge', '3']], 'error', /holes reach the casing’s end/);
+    await said([['closure.edge', '12'], ['closure.bolts', '40']], 'error', /holes would run into each other: 40 holes of 6\.60 mm/);
+    await said([['closure.bolts', '']], 'error', /number of bolts must be a whole number from 1 to 200/);
+    assert.equal(await page.$eval('#closure-checks', () => true).catch(() => false), false, 'no checks while it cannot be worked out');
+    await tab(page, 'Equations and method');
+    assert.match(await page.$eval('#method-error', (el) => el.textContent), /The numbers show here once the joint can be worked out\. The number of bolts/);
+    await tab(page, 'Bolted Closure');
+    await said([['closure.bolts', '12'], ['closure.edge', '8']], 'notes', /1\.33 bolt diameters from the casing’s end: less than the 1\.5 that keeps a hole from tearing out \(Shigley\)\./);
+    await said([['closure.edge', '12'], ['closure.engagement', '6']], 'notes', /1\.00 bolt diameters: less than the 1\.5 MIT’s Rocket Team asks for/);
+    await said([['closure.engagement', '12'], ['closure.rows', '2']], 'notes', /more than one row/);
+    await said([['closure.rows', '1'], ['closure.designFactor', '1.2']], 'notes', /below 1\.5/);
+    await setCells(page, [['closure.designFactor', '2']]);
+    // A strength of one's own: the bolts' or the closure's own.
+    await setCells(page, [['closure.sy', '700'], ['closure.fty', '300']]);
+    assert.deepEqual(await values(page, ['closure.grade', 'closure.material']), ['other', 'other']);
+    await setCells(page, [['closure.grade', 'iso-12.9'], ['closure.material', '7075-t6']]);
+    assert.deepEqual(await values(page, ['closure.sy', 'closure.fty']), ['1100', '455.07']);
+    await setCells(page, [['closure.threadsInShear', 'no']]);
+    assert.match((await closureOut(page)).notes, /shank \(not its thread\)/);
+    await setCells(page, [['closure.threadsInShear', 'yes'], ['closure.grade', 'iso-8.8'], ['closure.material', '6061-t6']]);
+    assert.equal((await closureOut(page)).error, '');
+  });
+
   await check('the title, as now, in the motor file and the Output summary', async () => {
     await fresh(page);
     await page.evaluate(() => {
@@ -661,6 +834,9 @@ try {
     await tab(page, 'Casing Design');
     await setCells(page, [['casing.material', '4130-n'], ['casing.wall', '2']]);
     const casing = await casingOut(page);
+    await tab(page, 'Bolted Closure');
+    await setCells(page, [['closure.bolts', '14'], ['closure.thread', '1/4-20'], ['closure.grade', 'sae-5'], ['closure.edge', '11']]);
+    const closure = await closureOut(page);
     await tab(page, 'Data and Kn');
     const status = await page.$eval('#status', (el) => el.textContent);
     await page.click('#save');
@@ -675,6 +851,10 @@ try {
     assert.deepEqual(await values(again, ['casing.material', 'casing.wall']), ['4130-n', '2']);
     const back = await casingOut(again);
     assert.deepEqual([back.pd, back.pu, back.verdict, back.banner], [casing.pd, casing.pu, casing.verdict, casing.banner]);
+    await tab(again, 'Bolted Closure');
+    assert.deepEqual(await values(again, ['closure.bolts', 'closure.thread', 'closure.grade', 'closure.hole', 'closure.edge']), ['14', '1/4-20', 'sae-5', '6.5278', '11']);
+    const closureBack = await closureOut(again);
+    assert.deepEqual([closureBack.n, closureBack.verdict, closureBack.checks], [closure.n, closure.verdict, closure.checks]);
     await again.close();
   });
 
@@ -730,6 +910,12 @@ try {
         const casingWide = await phone.evaluate(() => Math.max(document.documentElement.scrollWidth, document.querySelector('#sheet').scrollWidth) - innerWidth);
         await phone.screenshot({ path: join(out, 'motor-edge-phone-casing.png') });
         assert.ok(casingWide <= 1, `casing sheet: ${casingWide}px wider than the screen`);
+        for (const [label, file] of [['Bolted Closure', 'closure'], ['Equations and method', 'closure-method']]) {
+          await tab(phone, label);
+          const closureWide = await phone.evaluate(() => Math.max(document.documentElement.scrollWidth, document.querySelector('#sheet').scrollWidth) - innerWidth);
+          await phone.screenshot({ path: join(out, `motor-edge-phone-${file}.png`) });
+          assert.ok(closureWide <= 1, `${label}: ${closureWide}px wider than the screen`);
+        }
       }
       await phone.close();
     }
