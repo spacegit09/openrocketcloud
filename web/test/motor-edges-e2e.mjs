@@ -612,7 +612,7 @@ try {
     const banner = document.querySelector('#wb-error');
     return {
       p: num('P'), force: num('F'), perBolt: num('Fb'), area: num('A'), dt: num('Dt'), n: row('n')?.querySelector('.wb-out')?.textContent ?? null, py: num('Py'),
-      dn: num('Dn'), hw: num('h'), hd: num('H'), left: num('m'), problems: text('#closure-problems'),
+      dn: num('Dn'), tc: num('tc'), le: num('Le'), hd: num('H'), left: num('m'), lmax: num('Lmax'), problems: text('#closure-problems'),
       checks: Object.fromEntries([...document.querySelectorAll('#closure-checks tbody tr')].map((tr) => [tr.dataset.mode, [...tr.cells].slice(1).map((c) => c.textContent)])),
       weakest: document.querySelector('#closure-checks tr.weakest')?.dataset.mode ?? null,
       error: text('#closure-error'), notes: text('#closure-notes'), verdict: text('#closure-verdict'),
@@ -625,7 +625,7 @@ try {
     return closureDesign(closureInputs({ ...defaultClosure(), ...cl }, { casing: c, peak, throat }).inputs);
   };
   const closureValues = (page) => values(page, ['closure.end', 'closure.pressureFrom', 'closure.bolts', 'closure.rows', 'closure.thread', 'closure.grade', 'closure.sy',
-    'closure.threadsInShear', 'closure.hole', 'closure.edge', 'closure.engagement', 'closure.tap', 'closure.hollow', 'closure.material', 'closure.fty', 'closure.designFactor']);
+    'closure.threadsInShear', 'closure.hole', 'closure.edge', 'closure.length', 'closure.tap', 'closure.depthFrom', 'closure.material', 'closure.fty', 'closure.designFactor']);
   const close = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-9 * Math.max(1, Math.abs(b)), `${what}: ${a} vs ${b}`);
   const POINT = 0.5 / Math.tan(59 * Math.PI / 180); // a 118° drill's point, per mm of drill
 
@@ -639,7 +639,7 @@ try {
     }));
     await tab(page, 'Bolted Closure');
     assert.deepEqual(await layout(), { views: 'Motor Design | Casing Design | Bolted Closure*', tabs: 'Bolted Closure* | Equations and method', heading: 'Bolted Closure Design' });
-    assert.deepEqual(await closureValues(page), ['forward', 'motor', '8', '1', 'M5', 'iso-8.8', '640', 'yes', '5.5', '8', '8', 'plug', '0', '6061-t6', '241.325', '2']);
+    assert.deepEqual(await closureValues(page), ['forward', 'motor', '8', '1', 'M5', 'iso-8.8', '640', 'yes', '5.5', '8', '10', 'plug', 'shape', '6061-t6', '241.325', '2']);
     const c = await closureOut(page);
     // The motor's peak chamber pressure, on Nakka's example tube around the 75 mm chamber: as worked out here.
     assert.ok(c.p > 1 && c.p < 20, `P ${c.p}`);
@@ -650,16 +650,20 @@ try {
     assert.equal(c.n, here.factor.toFixed(2));
     assert.match(c.verdict, /^It would yield: bearing on the casing has a safety factor of 0\.\d\d, under 1\.$/);
     assert.match(c.notes, /casing wall is thinner than half a bolt diameter/);
-    // Its tapped holes in the solid closure: 8 mm of M5 thread, a plug tap, to its middle.
-    close(c.hw, 37.5, 'h');
-    close(c.hd, 8 + 6 * 0.8 + POINT * 4.2, 'H');
+    // M5 × 10 bolts through Nakka's 1.651 mm wall: 8.349 mm of thread in the solid closure, a plug
+    // tap, to its middle.
+    close(c.le, 10 - 1.651, 'Le');
+    close(c.tc, 37.5, 'tc');
+    close(c.hd, 10 - 1.651 + 6 * 0.8 + POINT * 4.2, 'H');
     close(c.left, 37.5 - c.hd, 'm');
+    assert.equal(c.lmax, null, 'nothing to break into: no longest bolt');
     assert.equal(c.problems, '');
     // Drawn cut off by a break line, the closure going on below, solid to its middle.
     const section = await page.$eval('#sheet .wb-drawing.closure.section', (el) => ({ text: el.textContent, breaks: el.querySelectorAll('.break').length, arrows: el.querySelectorAll('.dim-arrow').length }));
     assert.deepEqual([section.breaks, section.arrows], [1, 1]);
     assert.match(section.text, /Solid to its middle, 37\.5 mm in/);
-    assert.match(section.text, /h 37\.5/);
+    assert.match(section.text, /tc 37\.5/);
+    assert.match(section.text, /M5 × 10/);
     assert.equal(c.banner, '', 'a suggested closure warns nowhere');
     assert.equal(await page.$$eval('#sheet .wb-drawing.closure', (els) => els.length), 2, 'drawn: end on and in section');
     await page.screenshot({ path: join(out, 'motor-edge-closure.png') });
@@ -672,8 +676,9 @@ try {
     assert.match(method, new RegExp(`n = ${here.factor.toFixed(2)} \\(bearing on the casing\\)`));
     assert.match(method, /Shigley’s Mechanical Engineering Design/);
     assert.equal(await page.$$eval('#sheet .wb-refs a[href^="https://wikis.mit.edu/"]', (els) => els.length), 2);
-    assert.match(method, /H = 12\.80 \+ 0\.300 × 4\.200 = 14\.06 mm/);
-    assert.match(method, /h = \(75\.00 − 0\.00\)\/2 = 37\.50 mm \(solid: to the middle\)/);
+    assert.match(method, /Le = 10\.00 − 1\.651 = 8\.35 mm/);
+    assert.match(method, /H = 13\.15 \+ 0\.300 × 4\.200 = 14\.41 mm/);
+    assert.match(method, /tc = 37\.50 mm = 75\.00\/2 \(solid: to its middle\)/);
     assert.match(method, /Machinery’s Handbook/);
     assert.equal(await page.$$eval('#sheet .wb-eq', (els) => els.length), 15);
     await page.screenshot({ path: join(out, 'motor-edge-closure-method.png') });
@@ -714,9 +719,10 @@ try {
     await setCells(page, [['closure.pressureFrom', 'motor']]);
     await setCells(page, [['closure.thread', 'M6']]);
     assert.deepEqual(await values(page, ['closure.hole']), ['6.6'], 'the thread’s clearance hole');
-    await setCells(page, [['closure.edge', '12'], ['closure.engagement', '12']]);
+    await setCells(page, [['closure.edge', '12'], ['closure.length', '15']]); // 12 mm past the 3 mm wall
     c = await closureOut(page);
-    const strong = closureHere({ bolts: 12, thread: 'M6', hole: 6.6, edge: 12, engagement: 12 }, { peak, casing: { ...suggestedCasing(75), material: '4130-n', outerDiameter: 81, wall: 3, fty: 75 * 6.895, ftu: 95 * 6.895 } });
+    close(c.le, 12, 'Le');
+    const strong = closureHere({ bolts: 12, thread: 'M6', hole: 6.6, edge: 12, length: 15 }, { peak, casing: { ...suggestedCasing(75), material: '4130-n', outerDiameter: 81, wall: 3, fty: 75 * 6.895, ftu: 95 * 6.895 } });
     assert.equal(c.n, strong.factor.toFixed(2));
     assert.equal(strong.ok, true);
     assert.equal(c.weakest, 'boltShear');
@@ -762,8 +768,9 @@ try {
     assert.match(await page.$eval('#method-error', (el) => el.textContent), /The numbers show here once the joint can be worked out\. The number of bolts/);
     await tab(page, 'Bolted Closure');
     await said([['closure.bolts', '12'], ['closure.edge', '8']], 'notes', /1\.33 bolt diameters from the casing’s end: less than the 1\.5 that keeps a hole from tearing out \(Shigley\)\./);
-    await said([['closure.edge', '12'], ['closure.engagement', '6']], 'notes', /1\.00 bolt diameters: less than the 1\.5 MIT’s Rocket Team asks for/);
-    await said([['closure.engagement', '12'], ['closure.rows', '2']], 'notes', /more than one row/);
+    await said([['closure.edge', '12'], ['closure.length', '9']], 'notes', /1\.00 bolt diameters \(6\.00 mm of the bolt past the casing wall\): less than the 1\.5 MIT’s Rocket Team asks for in tapped aluminum\. Use longer bolts\./);
+    await said([['closure.length', '3']], 'error', /The bolts do not reach the closure: 3\.00 mm long, under the head, through a casing wall 3\.00 mm thick\. Use longer bolts\./);
+    await said([['closure.length', '15'], ['closure.rows', '2']], 'notes', /more than one row/);
     await said([['closure.rows', '1'], ['closure.designFactor', '1.2']], 'notes', /below 1\.5/);
     await setCells(page, [['closure.designFactor', '2']]);
     // A strength of one's own: the bolts' or the closure's own.
@@ -777,61 +784,105 @@ try {
     assert.equal((await closureOut(page)).error, '');
   });
 
-  await check('Bolted Closure: the tapped holes against the closure and the nozzle under them', async () => {
-    // 12 M6 bolts, 12 mm of thread, a plug tap: each hole 12 + 6 + 1.50 = 19.50 mm deep.
+  await check('Bolted Closure: the bolts and their holes, through a hollow closure or into the nozzle', async () => {
+    // 12 M6 × 15 bolts through the 3 mm wall, 12 mm of thread, a plug tap: each hole 12 + 6 + 1.50 = 19.50 mm deep.
     const H = 12 + 6 * 1 + POINT * 5;
+    const sheetText = () => page.$eval('#sheet', (el) => el.textContent);
+    const closureBearing = (c) => c.checks.closureBearing[2];
     let c = await closureOut(page);
-    close(c.hw, 37.5, 'h');
+    close(c.tc, 37.5, 'tc');
     close(c.hd, H, 'H');
+    close(c.le, 12, 'Le');
     assert.equal(c.problems, '');
-    // A hollow 40 mm across leaves 17.5 mm under the bolts: through.
-    await setCells(page, [['closure.hollow', '40']]);
+    const solid = closureBearing(c);
+    // A cup-shaped closure, 17.5 mm thick under the bolts (entered, starting from the solid's 37.5):
+    // the holes go through into its hollow, drilled and tapped through. With the O-ring on the
+    // chamber's side of the bolts, no gas gets there: nothing keeps it from being made.
+    await setCells(page, [['closure.depthFrom', 'entered']]);
+    assert.deepEqual(await values(page, ['closure.thickness']), ['37.5'], 'starts from the thickness it had');
+    await setCells(page, [['closure.thickness', '17.5']]);
     c = await closureOut(page);
+    assert.equal(c.tc, null, 'entered, not worked out');
     close(c.left, 17.5 - H, 'm');
-    assert.match(c.problems, /^The tapped holes break through into the closure’s hollow: the closure is 17\.50 mm thick under the bolts, and each hole goes 19\.50 mm deep \(12\.00 of thread, 6\.00 for the tap’s chamfer and a pitch, 1\.50 for the drill’s point\)\. Hot gas would leak along the bolts, past the seals\. At most 10\.00 mm of thread fits here with a plug tap \(13\.50 with a bottoming tap\)/);
-    assert.equal(c.verdict, 'Cannot be made as it is: its tapped holes break through into the closure’s hollow.');
-    assert.match(c.status, / · bolted closure cannot be made as it is$/);
-    assert.equal(c.kind, 'warn');
-    assert.match(c.banner, /The bolted closure cannot be made as it is: its tapped holes break through into the closure’s hollow\. Change it on Bolted Closure\./);
-    assert.equal(await page.$$eval('#sheet .tap-hole.through', (els) => els.length), 1, 'the hole drawn through, in red');
+    close(c.lmax, 3 + 17.5, 'Lmax: the longest bolt that ends inside it');
+    assert.deepEqual([c.problems, c.notes, c.banner], ['', '', '']);
+    assert.match(c.verdict, /^Holds the design factor/);
+    assert.equal(closureBearing(c), solid, 'all 12 mm of thread hold');
+    assert.doesNotMatch(c.status, /closure/);
+    assert.doesNotMatch(await sheetText(), /leak|Hot gas/);
+    assert.match(await sheetText(), /the hole goes through the closure: drilled and tapped through/);
+    assert.equal(await page.$$eval('#sheet .tap-hole.through', (els) => els.length), 0, 'nothing in red');
     assert.equal(await page.$$eval('#sheet .wb-drawing.closure .break', (els) => els.length), 0, 'its bottom drawn, not broken off');
     await page.screenshot({ path: join(out, 'motor-edge-closure-hollow.png') });
-    // A bottoming tap: 1.50 mm of metal left, and it holds.
-    await setCells(page, [['closure.tap', 'bottoming']]);
+    // 10 mm thick: the bolts, 12 mm past the casing wall, go through it into the hollow, and only
+    // its 10 mm of thread holds. Longer bolts hold no more.
+    await setCells(page, [['closure.thickness', '10']]);
     c = await closureOut(page);
-    close(c.left, 17.5 - (12 + 2.5 + POINT * 5), 'm');
-    assert.equal(c.problems, '');
-    assert.match(c.verdict, /^Holds the design factor/);
-    assert.equal(c.banner, '');
+    close(c.le, 10, 'Le: the closure’s thickness');
+    close(c.lmax, 13, 'Lmax');
+    assert.deepEqual([c.problems, c.notes, c.banner], ['', '', '']);
+    const tenMm = closureBearing(c);
+    assert.ok(Number(tenMm) < Number(solid), `${tenMm} < ${solid}`);
+    assert.match(await sheetText(), /Thread engagement in the closure: its thickness under the bolts, which go through it \(12\.00 mm past the casing wall\)/);
+    assert.match(await sheetText(), /the bolt goes through the closure, into its hollow: its thread holds over the closure’s 10\.0 mm/);
     assert.equal(await page.$$eval('#sheet .tap-hole.through', (els) => els.length), 0);
-    await setCells(page, [['closure.tap', 'plug'], ['closure.hollow', '0']]);
+    await page.screenshot({ path: join(out, 'motor-edge-closure-bolt-through.png') });
+    await setCells(page, [['closure.length', '20']]);
+    assert.equal(closureBearing(await closureOut(page)), tenMm, 'M6 × 20 holds as M6 × 15');
+    // 6 mm thick: 1 bolt diameter of thread: too little, cautioned.
+    await setCells(page, [['closure.thickness', '6']]);
+    c = await closureOut(page);
+    assert.equal(c.problems, '');
+    assert.match(c.notes, /The thread engagement in the closure is 1\.00 bolt diameters: the bolts go through the closure, which is 6\.00 mm thick under them\. That is less than the 1\.5 MIT’s Rocket Team asks for in tapped aluminum: use a thicker closure, or smaller bolts\./);
+    await setCells(page, [['closure.length', '15'], ['closure.depthFrom', 'shape']]);
+    assert.deepEqual([(await closureOut(page)).problems, (await closureOut(page)).notes], ['', '']);
     // The nozzle: its bore at the bolts from Nozzle Design's cones, its exit flush with the casing's end.
     await setCells(page, [['closure.end', 'nozzle']]);
     c = await closureOut(page);
     assert.ok(c.dn > c.dt && c.dn < 75, `bore ${c.dn}, throat ${c.dt}`);
-    close(c.hw, (75 - c.dn) / 2, 'h');
+    close(c.tc, (75 - c.dn) / 2, 'tc');
     close(c.hd, H, 'H');
     // 12 mm from SRM's example nozzle's exit the cone is 42.39 mm across: 15.66 mm of wall at the
-    // hole's side toward the exit, under holes 19.50 deep.
+    // hole's side toward the exit, under holes 19.50 deep: drilled and tapped through into the bore.
     assert.ok(c.left < 0, `m ${c.left}`);
-    assert.match(c.problems, /^The tapped holes break through into the nozzle’s bore: the nozzle is 15\.66 mm thick under the bolts, and each hole goes 19\.50 mm deep/);
-    assert.match(c.problems, /At most 8\.80 mm of thread fits here with a plug tap \(12\.30 with a bottoming tap\): use less engagement, smaller bolts, or bolts nearer the throat, where the nozzle is thicker\.$/);
-    assert.equal(await page.$$eval('#sheet .tap-hole.through', (els) => els.length), 1);
+    assert.ok(c.lmax > 18.6 && c.lmax < 18.7, `Lmax ${c.lmax}: 3 + 15.66`);
+    assert.deepEqual([c.problems, c.notes], ['', '']);
+    assert.equal(await page.$$eval('#sheet .tap-hole.through', (els) => els.length), 0);
     await page.screenshot({ path: join(out, 'motor-edge-closure-nozzle.png') });
-    // 7 mm of thread fits, with 1.80 mm left.
-    await setCells(page, [['closure.engagement', '7']]);
+    // M6 × 10: 7 mm of thread, with 1.80 mm left under the holes.
+    await setCells(page, [['closure.length', '10']]);
     c = await closureOut(page);
     assert.equal(c.left.toFixed(2), '1.80');
     assert.equal(c.problems, '');
-    assert.doesNotMatch(c.notes, /metal is left/);
+    assert.doesNotMatch(c.notes, /bore/);
     await page.screenshot({ path: join(out, 'motor-edge-closure-nozzle-fits.png') });
-    await setCells(page, [['closure.engagement', '12']]);
+    // M6 × 20: 17 mm past the casing wall, into the bore: nothing said; the nozzle's wall holds.
+    await setCells(page, [['closure.length', '20']]);
+    c = await closureOut(page);
+    assert.equal(c.problems, '');
+    close(c.le, c.lmax - 3, 'Le: the nozzle’s wall');
+    assert.equal(c.notes, '');
+    assert.match(await sheetText(), /Thread engagement in the nozzle: its thickness under the bolts, which go through it \(17\.00 mm past the casing wall\)/);
+    assert.match(await sheetText(), /the bolt goes through the nozzle, into its bore: its thread holds over the nozzle’s 15\.\d mm/);
+    await setCells(page, [['closure.length', '15']]);
     // Its exit 20 mm inside the casing: the bolts, 12 mm in, miss it.
     await setCells(page, [['closure.exitOut', '-20']]);
     c = await closureOut(page);
     assert.match(c.problems, /^The bolts miss the nozzle: the holes are behind the nozzle’s exit, which is 20\.00 mm inside the casing’s end\./);
-    assert.equal(c.hw, null, 'no wall under the bolts');
-    await setCells(page, [['closure.exitOut', '0'], ['closure.end', 'forward']]);
+    assert.equal(c.tc, null, 'no wall under the bolts');
+    assert.equal(await page.$$eval('#sheet .tap-hole.through', (els) => els.length), 1, 'the hole drawn in red');
+    await setCells(page, [['closure.exitOut', '0']]);
+    // A nozzle in a housing, its wall 10 mm as entered: the bolts go 2 mm into its bore, and its 10 mm holds.
+    await setCells(page, [['closure.depthFrom', 'entered']]);
+    await setCells(page, [['closure.thickness', '10']]);
+    c = await closureOut(page);
+    assert.equal(c.problems, '');
+    assert.equal(c.notes, '');
+    close(c.le, 10, 'Le');
+    close(c.lmax, 13, 'Lmax');
+    assert.equal(c.dn, null, 'its cones not looked at');
+    await setCells(page, [['closure.depthFrom', 'shape']]);
+    await setCells(page, [['closure.end', 'forward']]);
     assert.equal((await closureOut(page)).problems, '');
   });
 
@@ -909,7 +960,8 @@ try {
     await setCells(page, [['casing.material', '4130-n'], ['casing.wall', '2']]);
     const casing = await casingOut(page);
     await tab(page, 'Bolted Closure');
-    await setCells(page, [['closure.bolts', '14'], ['closure.thread', '1/4-20'], ['closure.grade', 'sae-5'], ['closure.edge', '11'], ['closure.tap', 'bottoming'], ['closure.hollow', '20']]);
+    await setCells(page, [['closure.bolts', '14'], ['closure.thread', '1/4-20'], ['closure.grade', 'sae-5'], ['closure.edge', '11'], ['closure.tap', 'bottoming'], ['closure.length', '12.5'], ['closure.depthFrom', 'entered']]);
+    await setCells(page, [['closure.thickness', '27.5']]);
     const closure = await closureOut(page);
     await tab(page, 'Data and Kn');
     const status = await page.$eval('#status', (el) => el.textContent);
@@ -926,9 +978,9 @@ try {
     const back = await casingOut(again);
     assert.deepEqual([back.pd, back.pu, back.verdict, back.banner], [casing.pd, casing.pu, casing.verdict, casing.banner]);
     await tab(again, 'Bolted Closure');
-    assert.deepEqual(await values(again, ['closure.bolts', 'closure.thread', 'closure.grade', 'closure.hole', 'closure.edge', 'closure.tap', 'closure.hollow']), ['14', '1/4-20', 'sae-5', '6.5278', '11', 'bottoming', '20']);
+    assert.deepEqual(await values(again, ['closure.bolts', 'closure.thread', 'closure.grade', 'closure.hole', 'closure.edge', 'closure.tap', 'closure.length', 'closure.depthFrom', 'closure.thickness']), ['14', '1/4-20', 'sae-5', '6.5278', '11', 'bottoming', '12.5', 'entered', '27.5']);
     const closureBack = await closureOut(again);
-    assert.deepEqual([closureBack.n, closureBack.verdict, closureBack.checks, closureBack.hd, closureBack.left], [closure.n, closure.verdict, closure.checks, closure.hd, closure.left]);
+    assert.deepEqual([closureBack.n, closureBack.verdict, closureBack.checks, closureBack.le, closureBack.hd, closureBack.left, closureBack.lmax], [closure.n, closure.verdict, closure.checks, closure.le, closure.hd, closure.left, closure.lmax]);
     await again.close();
   });
 

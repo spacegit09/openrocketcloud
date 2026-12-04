@@ -49,7 +49,7 @@ test('bolt grades: the standards’ minimum strengths, yield below tensile', () 
 // head's diameter (0.531 in) off the case, as this one does with that as the hole.
 const MIT = {
   end: 'forward', pressure: 1500, di: 5.5, do: 6, casingFty: 40000, bolts: 16, rows: 2, d: 0.25, pitch: 1 / 20, root: 0.25 - 1.299038 / 20,
-  threadsInShear: true, boltSy: 130000, hole: 0.531, edge: 1.25 * 0.25 + 0.3, engagement: 0.375, tap: 'plug', hollow: 0, closureFty: 40000, designFactor: 2,
+  threadsInShear: true, boltSy: 130000, hole: 0.531, edge: 1.25 * 0.25 + 0.3, length: 0.625, tap: 'plug', thickness: null, closureFty: 40000, designFactor: 2,
 };
 
 test('MIT’s radial bolt example: the force, the bearing and net tension factors of safety', () => {
@@ -66,7 +66,7 @@ test('MIT’s radial bolt example: the force, the bearing and net tension factor
 test('a joint worked out by hand: 8 M5 class 8.8 bolts in a 78.3 × 1.651 mm 6061-T6511 casing', () => {
   const tube = suggestedCasing(75); // Nakka's example tube around a 75 mm chamber
   const casing = { ...casingResult(tube), outerDiameter: tube.outerDiameter };
-  const cl = { ...defaultClosure(), edge: 8, engagement: 8 };
+  const cl = { ...defaultClosure(), edge: 8, length: 8 + 1.651 }; // 8 mm past the casing wall
   const { inputs, pressureNote } = closureInputs(cl, { casing, peak: 5 });
   assert.equal(pressureNote, null);
   const r = closureDesign(inputs);
@@ -133,15 +133,17 @@ test('what a joint cannot be, in the site’s words', () => {
   bad({ hole: 0.2 }, /hole in the casing is narrower than the bolt/);
   bad({ edge: 0.2 }, /holes reach the casing’s end/);
   bad({ bolts: 40 }, /holes would run into each other: 40 holes of 0\.53 mm/);
-  bad({ engagement: 0 }, /Enter the thread engagement in the closure/);
+  bad({ length: 0 }, /Enter the bolts’ length \(under the head\)/);
+  bad({ length: 0.25 }, /The bolts do not reach the closure: 0\.25 mm long, under the head, through a casing wall 0\.25 mm thick/);
   bad({ casingFty: NaN }, /Enter the casing’s yield strength/);
   bad({ end: 'nozzle', dt: 5.5 }, /throat is as wide as the casing’s inside/);
   bad({ designFactor: -1 }, /Enter the design factor/);
   bad({ pitch: 0 }, /Enter the thread’s pitch/);
   bad({ tap: 'spiral' }, /Choose the tap the holes are threaded with/);
-  bad({ hollow: -1 }, /Enter the hollow in the closure at the bolts/);
-  bad({ hollow: null }, /Enter the hollow in the closure at the bolts/);
-  bad({ hollow: 5.5 }, /hollow in the closure is as wide as the casing’s inside/);
+  bad({ thickness: -1 }, /Enter the closure’s thickness under the bolts/);
+  bad({ thickness: NaN }, /Enter the closure’s thickness under the bolts/);
+  bad({ thickness: 3 }, /The closure is more than 2\.75 mm thick under the bolts: more than solid to its middle/);
+  bad({ end: 'nozzle', thickness: 0 }, /Enter the nozzle’s thickness under the bolts/);
   bad({ end: 'nozzle', nozzle: { entrance: 5.5, throat: 1, exit: 3, convergence: 35, divergence: 12, exitOut: null } }, /how far the nozzle’s exit stands out/);
 });
 
@@ -151,11 +153,11 @@ test('cautions: edge distance, spacing, engagement, design factor, rows', () => 
   assert.doesNotMatch(notes({ edge: 0.35, hole: 0.257 }), /MIT’s minimum of 1\.25/);
   assert.match(notes({ edge: 0.3, hole: 0.257 }), /and less than MIT’s minimum of 1\.25/);
   assert.match(notes({ bolts: 30, hole: 0.257 }), /bolt diameters apart, centre to centre: less than the 3 preferred \(AISC 360 J3\.3/);
-  assert.match(notes({ engagement: 0.3 }), /1\.20 bolt diameters: less than the 1\.5/);
+  assert.match(notes({ length: 0.55 }), /1\.20 bolt diameters \(0\.30 mm of the bolt past the casing wall\): less than the 1\.5 MIT’s Rocket Team asks for in tapped aluminum\. Use longer bolts\./);
   assert.match(notes({ designFactor: 1.2 }), /below 1\.5/);
   assert.match(notes({ designFactor: 0.9 }), /below 1: the joint would yield/);
   assert.match(notes({}), /more than one row/);
-  assert.doesNotMatch(notes({ rows: 1, edge: 0.6, hole: 0.257, engagement: 0.5, bolts: 12 }), /./);
+  assert.doesNotMatch(notes({ rows: 1, edge: 0.6, hole: 0.257, length: 0.75, bolts: 12 }), /./);
 });
 
 test('the page’s closure: pressure from the motor, the casing or one’s own; the throat from the motor', () => {
@@ -177,15 +179,16 @@ test('the page’s closure: pressure from the motor, the casing or one’s own; 
   assert.deepEqual([cl.fty, cl.sy, cl.hole, thread(cl.thread).d], [materialProperties('6061-t6').fty, 640, 5.5, 5]);
 });
 
-// 8 M5 bolts (pitch 0.8, tap drill 4.2), 8 mm of thread, in a 75 mm bore: the holes, worked by hand.
+// 8 M5 × 11 bolts (pitch 0.8, tap drill 4.2) through a 3 mm wall: 8 mm of thread, in a 75 mm bore.
 const JOINT = {
   end: 'forward', pressure: 5, di: 75, do: 81, casingFty: 400, bolts: 8, rows: 1, d: 5, pitch: 0.8, root: 5 - 1.226869 * 0.8,
-  threadsInShear: true, boltSy: 640, hole: 5.5, edge: 10, engagement: 8, tap: 'plug', hollow: 0, closureFty: 241.325, designFactor: 2,
+  threadsInShear: true, boltSy: 640, hole: 5.5, edge: 10, length: 11, tap: 'plug', thickness: null, closureFty: 241.325, designFactor: 2,
 };
 const POINT = 4.2 * 0.5 / Math.tan(59 * Math.PI / 180); // 1.2617 mm: a 118° drill's point
 
 test('the tapped holes: drilled past the thread by the tap’s chamfer and a pitch, then the drill’s point', () => {
   near(DRILL_POINT, 0.30044, 1e-4, '118° point / diameter');
+  near(closureDesign(JOINT).engagement, 8, 1e-15, 'Le = L − t');
   const plug = closureDesign(JOINT).hole;
   near(plug.tapDrill, 4.2, 1e-12, 'tap drill d − p');
   near(plug.past, 6 * 0.8, 1e-12, 'plug: 5 threads of chamfer and one pitch');
@@ -199,25 +202,29 @@ test('the tapped holes: drilled past the thread by the tap’s chamfer and a pit
   assert.equal(r.notes.join(' '), '', 'a solid closure 75 mm across: nothing to say');
 });
 
-test('a hollow forward closure: the holes against the hollow', () => {
-  // 50 mm hollow: 12.5 mm of closure under the bolts, against holes 14.06 deep: through by 1.56.
-  let r = closureDesign({ ...JOINT, hollow: 50 });
-  near(r.hole.wall, 12.5, 1e-12, 'h');
-  near(r.hole.left, 12.5 - 12.8 - POINT, 1e-12, 'm');
-  assert.equal(r.ok, false, 'not made so, whatever its safety factors');
-  assert.deepEqual(r.problems.map((p) => p.id), ['breaksThrough']);
-  near(r.hole.maxEngagement, 12.5 - POINT - 4.8, 1e-12, 'the most thread that fits');
-  assert.match(r.problems[0].text, /^The tapped holes break through into the closure’s hollow: the closure is 12\.50 mm thick under the bolts, and each hole goes 14\.06 mm deep \(8\.00 of thread, 4\.80 for the tap’s chamfer and a pitch, 1\.26 for the drill’s point\)\. Hot gas would leak along the bolts, past the seals\. At most 6\.44 mm of thread fits here with a plug tap \(9\.24 with a bottoming tap\)/);
-  assert.equal(r.problems[0].short, 'its tapped holes break through into the closure’s hollow');
-  // 45 mm: 0.94 mm left, cautioned; 40 mm: 3.44, nothing said.
-  r = closureDesign({ ...JOINT, hollow: 45 });
+test('a hollow or cup-shaped forward closure: its thread no more than its thickness', () => {
+  // The O-ring is on the chamber's side of the bolts: a hole or a bolt that goes through into the
+  // hollow lets no gas past, and is no problem. Past the closure, a bolt holds nothing.
+  // 12.5 mm thick, under holes 14.06 deep: drilled and tapped through; the bolts, 8 mm in, end inside.
+  let r = closureDesign({ ...JOINT, thickness: 12.5 });
+  near(r.hole.wall, 12.5, 1e-12, 'tc');
+  near(r.hole.left, 12.5 - 12.8 - POINT, 1e-12, 'm: below 0, through');
+  near(r.hole.maxLength, 3 + 12.5, 1e-12, 'the longest bolt that ends inside it');
+  assert.deepEqual([r.reach, r.engagement, r.through], [8, 8, false]);
   assert.deepEqual(r.problems, []);
-  assert.match(r.notes.join(' '), /Only 0\.94 mm of metal is left between the bottom of each hole and the closure’s hollow/);
-  r = closureDesign({ ...JOINT, hollow: 40 });
-  near(r.hole.left, 17.5 - 12.8 - POINT, 1e-12, 'm');
-  assert.equal(r.notes.join(' '), '');
-  // A hollow so wide no thread fits.
-  assert.match(closureDesign({ ...JOINT, hollow: 66 }).problems[0].text, /No thread fits here: use a smaller hollow, or smaller bolts\.$/);
+  assert.equal(r.notes.join(' '), '', 'nothing to say: no leak, no thin metal under the holes');
+  // 4.5 mm thick: the bolts go through it, into the hollow, and only 4.5 mm of thread holds.
+  r = closureDesign({ ...JOINT, thickness: 4.5 });
+  assert.deepEqual([r.reach, r.engagement, r.through], [8, 4.5, true]);
+  assert.deepEqual(r.problems, []);
+  near(r.modes.find((m) => m.id === 'closureBearing').stress, r.perBolt / (5 * 4.5), 1e-12, 'bearing over the 4.5 mm that holds');
+  assert.equal(r.notes.join(' '), 'The thread engagement in the closure is 0.90 bolt diameters: the bolts go through the closure, which is 4.50 mm thick under them. That is less than the 1.5 MIT’s Rocket Team asks for in tapped aluminum: use a thicker closure, or smaller bolts.');
+  // A longer bolt, past the closure, holds no more.
+  const at = (x) => closureDesign({ ...JOINT, ...x }).modes.find((m) => m.id === 'closureBearing').factor;
+  near(at({ thickness: 7.5, length: 20 }), at({ thickness: 7.5, length: 10.5 }), 1e-12, 'L 20 as L 10.5');
+  near(at({ thickness: 7.5, length: 20 }), at({ length: 10.5 }), 1e-12, 'as a solid closure’s 7.5 mm of thread');
+  assert.ok(at({ thickness: 7.5, length: 9 }) < at({ thickness: 7.5, length: 10.5 }), 'shorter: less thread');
+  assert.equal(closureDesign({ ...JOINT, thickness: 7.5, length: 20 }).notes.join(' '), '', '1.5 diameters: enough');
 });
 
 // A nozzle as Nozzle Design draws it: 75 mm entrance, 20 mm throat, 50 mm exit, 35° in, 12° out.
@@ -245,23 +252,39 @@ test('a nozzle’s wall under the bolts: thinnest at the holes’ side toward th
   near(r.hole.wall, (75 - 50 + 16 * tan12) / 2, 1e-12, 'h at the middle');
   near(r.hole.sideWall, (75 - 50 + 11 * tan12) / 2, 1e-12, 'h at the side toward the exit');
   near(r.hole.left, Math.min(r.hole.wall - 12.8 - POINT, r.hole.sideWall - 12.8), 1e-12, 'm');
+  near(r.hole.maxLength, 3 + r.hole.sideWall, 1e-12, 'the longest bolt that ends inside it');
   assert.ok(r.hole.left > 0 && r.hole.left < 1, `left ${r.hole.left}`);
-  assert.match(r.notes.join(' '), /Only 0\.14 mm of metal is left between the bottom of each hole and the nozzle’s bore/);
-  // 10 mm of thread: through.
-  r = closureDesign({ ...noz, engagement: 10 });
-  assert.deepEqual(r.problems.map((p) => p.id), ['breaksThrough']);
-  assert.match(r.problems[0].text, /^The tapped holes break through into the nozzle’s bore: the nozzle is 13\.67 mm thick under the bolts/);
-  assert.match(r.problems[0].text, /use less engagement, smaller bolts, or bolts nearer the throat, where the nozzle is thicker\.$/);
-  // Nearer the throat, thicker: 20 mm from the exit, 10 mm of thread fits.
-  r = closureDesign({ ...noz, engagement: 10, edge: 20 });
+  assert.equal(r.notes.join(' '), '', 'a thin floor under the holes: nothing to say');
+  // 10 mm of thread: the holes go through into the bore (tapped through); the bolts end inside.
+  r = closureDesign({ ...noz, length: 13 });
+  assert.ok(r.hole.left < 0);
+  assert.deepEqual([r.engagement, r.through, r.problems, r.notes], [10, false, [], []]);
+  // 15 mm: each bolt goes 1.33 mm into the nozzle's bore. Nothing said (the O-ring is on the
+  // chamber's side of the bolts); only the nozzle's 13.67 mm of thread holds.
+  // nozzle's 13.67 mm holds.
+  r = closureDesign({ ...noz, length: 18 });
   assert.deepEqual(r.problems, []);
+  assert.equal(r.through, true);
+  near(r.engagement, r.hole.sideWall, 1e-12, 'Le: the nozzle’s thinnest under the hole');
+  assert.equal(r.notes.join(' '), '');
+  near(r.hole.maxLength, 16.66906, 1e-5, 'Lmax');
+  near(r.modes.find((m) => m.id === 'closureBearing').stress, r.perBolt / (5 * r.hole.sideWall), 1e-12, 'bearing over the nozzle’s wall');
   // Off the nozzle: behind its exit, or past its entrance.
   r = closureDesign({ ...noz, nozzle: { ...NOZZLE, exitOut: -10 } });
   assert.deepEqual(r.problems.map((p) => p.id), ['offNozzle']);
   assert.match(r.problems[0].text, /the holes are behind the nozzle’s exit, which is 10\.00 mm inside the casing’s end/);
+  assert.equal(r.engagement, 8, 'not known: the bolt past the casing wall');
   r = closureDesign({ ...noz, edge: 115 });
   assert.match(r.problems[0].text, /the middle of the holes is 115\.00 mm in from the nozzle’s exit, and the nozzle \(Nozzle Design\) runs 109\.84 mm from its exit to the chamber/);
   assert.equal(r.ok, false);
+  // A nozzle in a housing, 6 mm thick as entered: the 8 mm the bolts reach goes through it; its
+  // cones are not looked at (not even with its exit inside the casing).
+  r = closureDesign({ ...noz, thickness: 6, nozzle: { ...NOZZLE, exitOut: -10 } });
+  assert.deepEqual(r.problems, []);
+  assert.deepEqual([r.engagement, r.through], [6, true]);
+  near(r.hole.wall, 6, 0, 'as entered');
+  assert.doesNotMatch(r.notes.join(' '), /bore/);
+  assert.match(r.notes.join(' '), /The thread engagement in the nozzle is 1\.20 bolt diameters: the bolts go through the nozzle, which is 6\.00 mm thick under them\. That is less than the 1\.5 MIT’s Rocket Team asks for in tapped aluminum: use a thicker nozzle, or smaller bolts\./);
   // Not known yet: no check of the holes.
   r = closureDesign({ ...noz, nozzle: null });
   assert.equal(r.hole, null);
@@ -270,22 +293,27 @@ test('a nozzle’s wall under the bolts: thinnest at the holes’ side toward th
 
 test('radial holes come together toward the middle of a small closure', () => {
   // 12 M5 bolts in a 30 mm bore: 8 mm in, their tips 3.62 mm apart, centre to centre.
-  const small = { ...JOINT, di: 30, do: 33, bolts: 12, edge: 8 };
+  const small = { ...JOINT, di: 30, do: 33, bolts: 12, edge: 8, length: 9.5 }; // 8 mm past a 1.5 mm wall
   let r = closureDesign(small);
   assert.deepEqual(r.problems.map((p) => p.id), ['boltsMeet']);
   assert.match(r.problems[0].text, /12 bolts 8\.00 mm into a closure 30\.00 mm across come within 3\.62 mm of each other/);
   // 5 mm in, the bolts clear; their drilled holes, 9.8 deep, do not.
-  r = closureDesign({ ...small, engagement: 5 });
+  r = closureDesign({ ...small, length: 6.5 });
   assert.deepEqual(r.problems, []);
   assert.match(r.notes.join(' '), /drilled holes run into each other near their bottoms: 12 holes 9\.80 mm deep/);
   // Two bolts opposite each other, past the middle.
-  assert.match(closureDesign({ ...small, bolts: 2, engagement: 16 }).problems[0].text, /reach past its middle/);
+  assert.match(closureDesign({ ...small, bolts: 2, length: 17.5 }).problems[0].text, /reach past its middle/);
 });
 
-test('the page’s closure: the tap, the hollow and the nozzle’s shape', () => {
+test('the page’s closure: the bolts’ length, the tap, the closure’s thickness and the nozzle’s shape', () => {
   const casing = { ...casingResult(suggestedCasing(75)), outerDiameter: suggestedCasing(75).outerDiameter };
   const cl = defaultClosure();
-  assert.deepEqual([cl.tap, cl.hollow, cl.exitOut], ['plug', 0, 0]);
+  assert.deepEqual([cl.length, cl.tap, cl.depthFrom, cl.thickness, cl.exitOut], [10, 'plug', 'shape', null, 0]);
+  near(closureDesign(closureInputs(cl, { casing, peak: 5 }).inputs).engagement, 10 - 1.651, 1e-12, 'M5 × 10 through Nakka’s 1.651 mm wall');
+  assert.equal(closureInputs(cl, { casing, peak: 5 }).inputs.thickness, null, 'solid');
+  assert.equal(closureInputs({ ...cl, depthFrom: 'entered', thickness: 12 }, { casing, peak: 5 }).inputs.thickness, 12);
+  assert.throws(() => closureDesign(closureInputs({ ...cl, depthFrom: 'entered', thickness: null }, { casing, peak: 5 }).inputs), /Enter the closure’s thickness under the bolts/);
+  assert.equal(closureInputs({ ...cl, end: 'nozzle', depthFrom: 'entered', thickness: 8 }, { casing, peak: 5 }).nozzleNote, null, 'a housing’s thickness needs no Nozzle Design');
   const fwd = closureInputs(cl, { casing, peak: 5, nozzle: NOZZLE });
   assert.equal(fwd.inputs.nozzle, null, 'the forward closure has no nozzle');
   assert.equal(fwd.nozzleNote, null);

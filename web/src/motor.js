@@ -23,7 +23,7 @@ import {
   CASING_MATERIALS, HEAT, PSI_PER_MPA, casingMaterial, casingResult, materialProperties, suggestedCasing, targetUnder,
 } from './motor/casing.js';
 import {
-  BOLT_GRADES, DRILL_POINT, LBF_PER_N, PRESSURE_FROM, TAPS, THIN_UNDER_HOLE, THREADS, boltGrade, closureDesign, closureInputs, closureMaterials, defaultClosure,
+  BOLT_GRADES, DRILL_POINT, LBF_PER_N, PRESSURE_FROM, TAPS, THREADS, boltGrade, closureDesign, closureInputs, closureMaterials, defaultClosure,
   nozzleBore, nozzleLength, rootDiameter, tap, thread,
 } from './motor/closure.js';
 
@@ -1033,7 +1033,7 @@ const STRONGER = {
   casingBearing: 'more bolts, bigger ones, a thicker casing wall, or a ring inside the casing under the bolts',
   tearOut: 'bolts farther from the casing’s end, or more of them',
   netTension: 'fewer or smaller holes, or a thicker or stronger casing',
-  closureBearing: 'deeper thread engagement, bigger bolts, or a stronger closure',
+  closureBearing: 'more thread in the closure (longer bolts, up to its thickness), bigger bolts, or a stronger closure',
 };
 
 function closureSheet() {
@@ -1076,6 +1076,7 @@ function closureSheet() {
   const r = () => closureNow();
   const parts = () => closureParts();
   const nozzle = cl.end === 'nozzle';
+  const entered = cl.depthFrom === 'entered';
   const from = {
     motor: 'This motor’s peak chamber pressure, above the air outside (as the casing holds it)',
     casing: 'The casing’s design pressure (Casing Design)',
@@ -1127,23 +1128,44 @@ function closureSheet() {
     section('The joint:'),
     row('d<sub>h</sub>', cell('hole'), 'mm', 'Hole in the casing (clearance)'),
     row('e', cell('edge'), 'mm', 'Edge distance: from the casing’s end to the middle of the holes'),
-    row('L<sub>e</sub>', cell('engagement'), 'mm', 'Thread engagement in the closure'),
+    row('L', cell('length'), 'mm', 'Bolt length, under its head: through the casing wall and into the closure'),
+    row('L<sub>e</sub>', liveOut(() => r().engagement, 2), 'mm', liveText(() => (r().through
+      ? `Thread engagement in the ${nozzle ? 'nozzle' : 'closure'}: its thickness under the bolts, which go through it (${fmt(r().reach, 2)} mm past the casing wall)`
+      : `Thread engagement in the ${nozzle ? 'nozzle' : 'closure'}: the bolt past the casing wall (L − t)`))),
     row('s', liveOut(() => r().spacing, 2), 'mm', 'Spacing of the bolts, centre to centre'),
     row('e/d', liveOut(() => cl.edge / t().d, 2), '', 'Edge distance in bolt diameters (1.5 or more)'),
     row('s/d', liveOut(() => r().spacing / t().d, 2), '', 'Spacing in bolt diameters (3 or more)'),
-    row('L<sub>e</sub>/d', liveOut(() => cl.engagement / t().d, 2), '', 'Engagement in bolt diameters (1.5 or more)'),
+    row('L<sub>e</sub>/d', liveOut(() => r().engagement / t().d, 2), '', 'Engagement in bolt diameters (1.5 or more)'),
     section(nozzle ? 'The tapped holes, and the nozzle under them:' : 'The tapped holes, and the closure under them:'),
     row('Tap', [choose('tap', TAPS.map((x) => [x.id, x.label])), hint('select')], '', liveText(() => {
       const tp = tap(cl.tap);
       return `Its tip cuts ${tp.id === 'plug' ? 'up to 5' : 'about 1½'} threads short: the hole is drilled ${fmt((tp.chamfer + 1) * t().pitch, 2)} mm past the full thread (those threads and a pitch more), then the drill’s point`;
     })),
-    nozzle
-      ? row('x<sub>e</sub>', cell('exitOut'), 'mm', 'Nozzle’s exit past the casing’s end (0 if flush, less than 0 if inside)')
-      : row('D<sub>h</sub>', cell('hollow'), 'mm', 'Hollow in the closure at the bolts, across (0 if solid)'),
-    ...(nozzle ? [row('D<sub>n</sub>', liveOut(() => r().hole?.bore, 2), 'mm', 'Nozzle’s bore at the bolts (Nozzle Design)')] : []),
-    row('h', liveOut(() => r().hole?.wall, 2), 'mm', nozzle ? 'Nozzle under the bolts: from the casing’s inside to its bore' : liveText(() => (cl.hollow > 0 ? 'Closure under the bolts: from the casing’s inside to its hollow' : 'Closure under the bolts: solid, to its middle'))),
+    row(nozzle ? 'Nozzle' : 'Closure', [choose('depthFrom', nozzle
+      ? [['shape', 'From Nozzle Design'], ['entered', 'Its thickness, as entered']]
+      : [['shape', 'Solid'], ['entered', 'Its thickness, as entered']], () => {
+      // Entered for the first time: start from the thickness it had.
+      if (cl.depthFrom === 'entered' && !Number.isFinite(cl.thickness)) {
+        try {
+          const w = closureNow({ depthFrom: 'shape' }).hole?.wall;
+          cl.thickness = Number.isFinite(w) ? Number(w.toFixed(2)) : null;
+        } catch {
+          cl.thickness = null;
+        }
+      }
+    }), hint('select')], '', nozzle
+      ? 'Its wall under the bolts: from its cones on Nozzle Design, or a housing’s wall as entered (around a graphite or phenolic insert)'
+      : 'Under the bolts: solid to its middle, or the wall of a hollow or cup-shaped closure, as entered'),
+    entered
+      ? row('t<sub>c</sub>', cell('thickness'), 'mm', `${nozzle ? 'Nozzle' : 'Closure'} thickness under the bolts: from the casing’s inside to its ${nozzle ? 'bore' : 'hollow'}`)
+      : row('t<sub>c</sub>', liveOut(() => r().hole?.wall, 2), 'mm', nozzle ? 'Nozzle thickness under the bolts: from the casing’s inside to its bore' : 'Closure thickness under the bolts: solid, to its middle'),
+    ...(nozzle && !entered ? [
+      row('x<sub>e</sub>', cell('exitOut'), 'mm', 'Nozzle’s exit past the casing’s end (0 if flush, less than 0 if inside)'),
+      row('D<sub>n</sub>', liveOut(() => r().hole?.bore, 2), 'mm', 'Nozzle’s bore at the bolts (Nozzle Design)'),
+    ] : []),
     row('H', liveOut(() => r().hole?.depth, 2), 'mm', 'Depth of each hole: the thread, past it, and the drill’s point'),
-    row('m', liveOut(() => r().hole?.left, 2), 'mm', liveText(() => (nozzle || cl.hollow > 0 ? 'Metal left under each hole (below 0: it breaks through)' : 'Metal left under each hole, to the middle'))),
+    row('m', liveOut(() => r().hole?.left, 2), 'mm', nozzle || entered ? 'Metal left under each hole (below 0: drilled and tapped through)' : 'Metal left under each hole, to the middle'),
+    ...(nozzle || entered ? [row('L<sub>max</sub>', liveOut(() => r().hole?.maxLength, 2), 'mm', `Longest bolt that ends inside the ${nozzle ? 'nozzle' : 'closure'} (t + tc): a longer one adds no thread`)] : []),
     section('Materials and design factor:'),
     row('F<sub>ty</sub> casing', liveOut(() => closureCasing().fty, 1), 'MPa', liveText(() => {
       const c = closureCasing();
@@ -1223,22 +1245,32 @@ function closureDrawings() {
     end.append(svgEl('circle', { cx: 150 + rm * Math.cos(a), cy: 150 + rm * Math.sin(a), r: Math.max(1.2, (j.hole / 2) * s), class: tight ? 'hole tight' : 'hole' }));
   }
   // The hollow in the closure, or the nozzle's bore, under the bolts (hidden: dashed).
-  const under = j.end === 'nozzle' ? r.hole?.bore : j.hollow;
+  const under = j.thickness != null ? j.di - 2 * j.thickness : j.end === 'nozzle' ? r.hole?.bore : 0;
   if (under > 0) end.append(svgEl('circle', { cx: 150, cy: 150, r: (under / 2) * s, class: 'hidden-line' }));
   return [end, closureSection(r), h('div', { class: 'wb-note center' }, closureDrawingNote(r))];
+}
+
+/** The bolts' size as it is bought: M5, ¼-20. */
+function boltName() {
+  const t = thread(closureModel().thread);
+  return t ? (t.system === 'metric' ? t.id : t.label.replace(/ UN[CF]$/, '')) : '';
 }
 
 /** What the drawings show, under them. */
 function closureDrawingNote(r) {
   const j = r.inputs;
   const parts = [`To scale: the casing end on with its ${j.bolts} holes${j.rows > 1 ? ` (in each of ${j.rows} rows)` : ''}, and one bolt in section, the casing’s end at the right (mm)`];
-  if (j.end === 'nozzle') {
+  const part = j.end === 'nozzle' ? 'nozzle' : 'closure';
+  if (j.thickness != null) parts.push(`the ${part} ${fmt(j.thickness, 2)} mm thick under the bolts, as entered; its ${part === 'nozzle' ? 'bore' : 'hollow'} dashed, end on`);
+  else if (j.end === 'nozzle') {
     if (j.nozzle) {
       const out = j.nozzle.exitOut;
       parts.push(`the nozzle as Nozzle Design draws it, its exit ${out === 0 ? 'flush with the casing’s end' : out > 0 ? `${fmt(out, 1)} mm past it` : `${fmt(-out, 1)} mm inside it`}`);
     } else parts.push('the nozzle’s shape once the motor is worked out');
-  } else parts.push(j.hollow > 0 ? `the closure’s hollow (${fmt(j.hollow, 1)} mm across) dashed, end on` : 'the closure goes on, solid, to its middle');
-  if (r.problems.some((p) => p.id === 'breaksThrough' || p.id === 'offNozzle')) parts.push('red: the hole comes out through the closure');
+  } else parts.push('the closure goes on, solid, to its middle');
+  if (r.through) parts.push(`the bolt goes through the ${part}, into its ${part === 'nozzle' ? 'bore' : 'hollow'}: its thread holds over the ${part}’s ${fmt(r.engagement, 1)} mm`);
+  else if (r.hole?.left < 0) parts.push(`the hole goes through the ${part}: drilled and tapped through`);
+  if (r.problems.some((p) => p.id === 'offNozzle')) parts.push('red: the hole, past the nozzle');
   return `${parts.join('; ')}.`;
 }
 
@@ -1251,7 +1283,9 @@ function closureSection(r) {
   const j = r.inputs;
   const hl = r.hole;
   const nozzle = j.end === 'nozzle';
-  const H = hl ? hl.depth : j.engagement + 0.8 * j.d;
+  const le = r.engagement; // the thread that holds
+  const reach = r.reach; // the bolt past the casing wall
+  const H = hl ? hl.depth : reach + 0.8 * j.d;
   const zShow = H + 0.8 * j.d; // how far in from the casing's inside the drawing goes
   const k = Math.min(290 / (j.edge + 3 * j.d), 128 / (r.t + zShow));
   const x1 = 330;
@@ -1271,12 +1305,15 @@ function closureSection(r) {
     return el;
   };
   const pts = (list) => list.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ');
-  // The closure, down to its hollow (or its middle, past the drawing's bottom); or the nozzle from
-  // its exit to the chamber, down to its bore.
+  // The closure, down to its hollow (or its middle, past the drawing's bottom), or the nozzle as
+  // thick as entered; or the nozzle from its exit to the chamber, down to its bore.
   const labels = [];
-  if (!nozzle) {
-    const wall = (j.di - j.hollow) / 2;
-    sec.append(svgEl('rect', { x: x0, y: yc, width: x1 - x0, height: Math.min(wall, zShow + 5) * k, class: 'closure-body', ...clip }));
+  let body = null; // the closure's (or the nozzle's) shape: a hole that goes through it ends where it does
+  const gas = nozzle ? 'bore' : 'hollow';
+  if (!nozzle || j.thickness != null) {
+    const wall = j.thickness ?? j.di / 2;
+    body = svgEl('rect', { x: x0, y: yc, width: x1 - x0, height: Math.min(wall, zShow + 5) * k, class: 'closure-body', ...clip });
+    sec.append(body);
     if (wall > zShow) {
       // A long break line (a draughtsman's, with its Zs): the closure is cut off here in the
       // drawing, and goes on below, solid to its middle or to its hollow.
@@ -1287,9 +1324,9 @@ function closureSection(r) {
       }
       line.push([x1 + 6, yz]);
       sec.append(svgEl('polyline', { points: pts(line), class: 'break' }));
-      labels.push(label(x0 + 4, yz - 10, j.hollow > 0 ? `Goes on to its hollow, ${fmt(wall, 1)} mm in` : `Solid to its middle, ${fmt(wall, 1)} mm in`, 'part', 'start'));
-    } else if ((zShow - wall) * k > 16) labels.push(label(x0 + 4, yc + wall * k + 14, 'Hollow', 'part', 'start'));
-    labels.push(label(x0 + 4, yc + 14, 'Closure (bulkhead)', 'part', 'start'));
+      labels.push(label(x0 + 4, yz - 10, j.thickness != null ? `Goes on to its ${gas}, ${fmt(wall, 1)} mm in` : `Solid to its middle, ${fmt(wall, 1)} mm in`, 'part', 'start'));
+    } else if ((zShow - wall) * k > 16) labels.push(label(x0 + 4, yc + wall * k + 14, nozzle ? 'Bore' : 'Hollow', 'part', 'start'));
+    labels.push(label(x0 + 4, yc + 14, nozzle ? 'Nozzle' : 'Closure (bulkhead)', 'part', 'start'));
   } else if (j.nozzle) {
     const nz = j.nozzle;
     const length = nozzleLength(nz);
@@ -1300,7 +1337,8 @@ function closureSection(r) {
     const wallAt = (u) => (j.di - Math.min(nozzleBore(nz, u) ?? nz.entrance, j.di)) / 2;
     if (uB > uA) {
       const us = [uA, ...(uThroat > uA && uThroat < uB ? [uThroat] : []), uB];
-      sec.append(svgEl('polygon', { points: pts([[X(uA), yc], [X(uB), yc], ...us.reverse().map((u) => [X(u), yc + Math.min(wallAt(u), zShow + 5) * k])]), class: 'closure-body', ...clip }));
+      body = svgEl('polygon', { points: pts([[X(uA), yc], [X(uB), yc], ...us.reverse().map((u) => [X(u), yc + Math.min(wallAt(u), zShow + 5) * k])]), class: 'closure-body', ...clip });
+      sec.append(body);
       const uLabel = Math.min(Math.max(uThroat, uA), uB);
       if (wallAt(uLabel) * k > 16) labels.push(label(Math.min(Math.max(X(uLabel), x0 + 24), x1 - 24), yc + 14, 'Nozzle', 'part', 'middle'));
       const uGas = Math.max(uA, 0);
@@ -1308,31 +1346,41 @@ function closureSection(r) {
     }
     if (uB < uMax) labels.push(label(x0 + 4, yc + 14, 'Chamber', 'part', 'start'));
   } else labels.push(label(x0 + 4, yc + 14, 'Nozzle (its shape once the motor is worked out)', 'part', 'start'));
-  // The tapped hole: the thread, d wide, to its end (Le and the tap's chamfer); the tap drill to
-  // the drilled depth; the drill's point.
+  // The tapped hole: the thread, d wide, to its end (the bolt's and the tap's chamfer); the tap
+  // drill to the drilled depth; the drill's point. Drawn inside the closure only: one deeper than it
+  // is thick goes through it (and is tapped through).
   if (hl) {
-    const through = r.problems.some((p) => p.id === 'breaksThrough' || p.id === 'offNozzle');
-    const zt = j.engagement + hl.tap.chamfer * j.pitch;
+    const off = r.problems.some((p) => p.id === 'offNozzle');
+    let inside = clip;
+    if (body && !off) {
+      sec.append(svgEl('defs', {}, svgEl('clipPath', { id: 'closure-body-clip' }, body.cloneNode())));
+      inside = { 'clip-path': 'url(#closure-body-clip)' };
+    }
+    const zt = reach + hl.tap.chamfer * j.pitch;
     const a = (j.d / 2) * k;
     const b = (hl.tapDrill / 2) * k;
     sec.append(svgEl('polygon', {
-      points: pts([[xb - a, yc], [xb + a, yc], [xb + a, yc + zt * k], [xb + b, yc + zt * k], [xb + b, yc + hl.drillDepth * k], [xb, yc + hl.depth * k],
-        [xb - b, yc + hl.drillDepth * k], [xb - b, yc + zt * k], [xb - a, yc + zt * k]]),
-      class: through ? 'tap-hole through' : 'tap-hole', ...clip,
+      points: pts(hl.left < 0 && !off
+        ? [[xb - a, yc], [xb + a, yc], [xb + a, yc + hl.depth * k], [xb - a, yc + hl.depth * k]] // tapped through: the thread all the way
+        : [[xb - a, yc], [xb + a, yc], [xb + a, yc + zt * k], [xb + b, yc + zt * k], [xb + b, yc + hl.drillDepth * k], [xb, yc + hl.depth * k],
+          [xb - b, yc + hl.drillDepth * k], [xb - b, yc + zt * k], [xb - a, yc + zt * k]]),
+      class: off ? 'tap-hole through' : 'tap-hole', ...inside,
     }));
   }
   const head = 0.7 * j.d * k;
   sec.append(
     svgEl('rect', { x: x0, y: y0, width: x1 - x0, height: r.t * k, class: 'wall-ring' }),
     svgEl('rect', { x: xb - (j.hole / 2) * k, y: y0, width: j.hole * k, height: r.t * k, class: 'bore' }),
-    svgEl('rect', { x: xb - (j.d / 2) * k, y: y0, width: j.d * k, height: (r.t + j.engagement) * k, class: 'bolt' }),
+    svgEl('rect', { x: xb - (j.d / 2) * k, y: y0, width: j.d * k, height: (r.t + reach) * k, class: 'bolt' }),
     svgEl('rect', { x: xb - 0.8 * j.d * k, y: y0 - head, width: 1.6 * j.d * k, height: head, class: 'bolt' }),
     // e: from the bolt's axis to the casing's end; Le: the thread in the closure.
     svgEl('line', { x1: xb, y1: y0 - head - 8, x2: x1, y2: y0 - head - 8, class: 'dim' }),
     svgEl('line', { x1: x1, y1: y0 - head - 12, x2: x1, y2: y0 + r.t * k, class: 'dim' }),
-    svgEl('line', { x1: xb - (j.d / 2) * k - 6, y1: yc, x2: xb - (j.d / 2) * k - 6, y2: yc + j.engagement * k, class: 'dim' }),
+    svgEl('line', { x1: xb - (j.d / 2) * k - 6, y1: yc, x2: xb - (j.d / 2) * k - 6, y2: yc + le * k, class: 'dim' }),
     label((xb + x1) / 2, y0 - head - 12, `e ${fmt(j.edge, 1)}`),
-    label(xb - (j.d / 2) * k - 10, yc + (j.engagement / 2) * k + 4, `Le ${fmt(j.engagement, 1)}`, 'dim-label', 'end'),
+    label(xb - (j.d / 2) * k - 10, yc + (le / 2) * k + 4, `Le ${fmt(le, 1)}`, 'dim-label', 'end'),
+    // The bolt, by its size and its length under the head.
+    label(xb - 0.8 * j.d * k - 6, y0 - head / 2 + 4, `${boltName()} × ${fmt(j.length, 1)}`, 'part', 'end'),
     label(x0 + 4, y0 - 6, `Casing wall ${fmt(r.t, 2)} mm`, 'part', 'start'),
     ...labels,
   );
@@ -1340,11 +1388,11 @@ function closureSection(r) {
   if (hl?.wall != null) {
     const x = xb + (j.d / 2) * k + 6;
     if (hl.wall <= zShow) {
-      sec.append(svgEl('line', { x1: x, y1: yc, x2: x, y2: yc + hl.wall * k, class: 'dim' }), label(x + 4, yc + (hl.wall / 2) * k + 4, `h ${fmt(hl.wall, 1)}`, 'dim-label', 'start'));
+      sec.append(svgEl('line', { x1: x, y1: yc, x2: x, y2: yc + hl.wall * k, class: 'dim' }), label(x + 4, yc + (hl.wall / 2) * k + 4, `tc ${fmt(hl.wall, 1)}`, 'dim-label', 'start'));
     } else {
       const y = yz + 12;
       sec.append(svgEl('line', { x1: x, y1: yc, x2: x, y2: y - 5, class: 'dim' }), svgEl('polygon', { points: pts([[x - 3.5, y - 7], [x + 3.5, y - 7], [x, y]]), class: 'dim-arrow' }),
-        label(x + 4, yc + (zShow / 2) * k + 4, `h ${fmt(hl.wall, 1)}`, 'dim-label', 'start'));
+        label(x + 4, yc + (zShow / 2) * k + 4, `tc ${fmt(hl.wall, 1)}`, 'dim-label', 'start'));
     }
   }
   return sec;
@@ -1390,8 +1438,8 @@ function closureMethod() {
       () => `σ<sub>nt</sub> = ${n(r.force, 0)} / ${n(r.netArea, 2)} = ${n(mode('netTension').stress, 1)} MPa;   n = ${n(j.casingFty, 1)} / ${n(mode('netTension').stress, 1)} = <b>${n(mode('netTension').factor, 2)}</b>`,
       'The casing carries the whole force along its length; across the ring of holes, the holes take away part of its section.'],
     ['closureBearing', 'Bearing in the closure', 'σ<sub>bc</sub> = F<sub>b</sub> / (d · L<sub>e</sub>),   n = F<sub>ty,closure</sub> / σ<sub>bc</sub>',
-      () => `σ<sub>bc</sub> = ${n(r.perBolt, 1)} / (${n(j.d, 3)} × ${n(j.engagement, 3)}) = ${n(mode('closureBearing').stress, 1)} MPa;   n = ${n(j.closureFty, 1)} / ${n(mode('closureBearing').stress, 1)} = <b>${n(mode('closureBearing').factor, 2)}</b>`,
-      'The bolt presses the same way on its threaded hole in the closure, over the bolt’s diameter by the depth of thread engaged.'],
+      () => `σ<sub>bc</sub> = ${n(r.perBolt, 1)} / (${n(j.d, 3)} × ${n(r.engagement, 3)}) = ${n(mode('closureBearing').stress, 1)} MPa;   n = ${n(j.closureFty, 1)} / ${n(mode('closureBearing').stress, 1)} = <b>${n(mode('closureBearing').factor, 2)}</b>`,
+      'The bolt presses the same way on its threaded hole in the closure, over the bolt’s diameter by the depth of thread engaged, Le: the bolt past the casing wall, up to the closure’s thickness under it (equation 14).'],
   ];
   const nozzle = closureModel().end === 'nozzle';
   return [
@@ -1400,7 +1448,7 @@ function closureMethod() {
     h('p', {}, 'Chamber pressure pushes the forward closure (or the nozzle) out of the casing. Radial bolts through the casing wall into the closure hold it: each bolt is loaded across its length (in shear), the way Shigley treats a bolted joint loaded in shear. Such a joint can give way in five places, and the calculator checks each one: the bolts shear off; a bolt crushes the edge of its hole in the casing (bearing); a bolt tears the casing out between its hole and the casing’s end; the casing breaks across its ring of holes; or a bolt crushes its threaded hole in the closure.'),
     h('p', {}, 'For each, it works out the stress at the design pressure, and the strength of the material in that kind of loading: its yield strength, the stress at which it stretches for good (0.577 of it in shear). The safety factor is the strength divided by the stress. A joint is as strong as its weakest place, so the smallest of the five safety factors is the joint’s: it holds the design factor you ask for if it is at least that.'),
     h('p', {}, 'Every stress is the pressure times a number set by the joint’s shape, size and number of bolts. So the pressure at which the weakest place starts to yield is simply the design pressure times the smallest safety factor; it does not depend on the design pressure chosen.'),
-    h('p', {}, 'It also checks that the joint can be made. Each bolt goes into a blind tapped hole in the closure, drilled deeper than its thread. A nozzle is a ring around its gas passage, and a forward closure may be hollow: under the bolts it has to be deeper than the holes. A hole that comes out into the gas would let it leak along the bolt, past the seals, whatever the safety factors.'),
+    h('p', {}, 'It also works out where the bolts and their holes end. Each bolt goes through the casing wall into a tapped hole in the closure, drilled deeper than the bolt reaches. A nozzle is a ring around its gas passage, and a forward closure may be hollow or cup-shaped: a bolt longer than the closure is thick under it goes through it, and only the closure’s thickness of its thread holds; a hole deeper than that is drilled and tapped through. With the O-ring between the bolts and the chamber, no gas reaches them. Bolts that would meet toward the middle, or that miss the nozzle, keep the joint from being made.'),
     h('h4', {}, `The equations${r ? ', with this joint’s numbers' : ''} (mm, MPa, N)`),
     eq(nozzle ? '1. &nbsp;A = π/4 · (D<sub>i</sub><sup>2</sup> − D<sub>t</sub><sup>2</sup>)' : '1. &nbsp;A = π/4 · D<sub>i</sub><sup>2</sup>',
       num(() => (nozzle ? `A = π/4 × (${n(j.di, 2)}² − ${n(r.dt, 2)}²) = ${n(r.area, 1)} mm²` : `A = π/4 × ${n(j.di, 2)}² = ${n(r.area, 1)} mm²`)),
@@ -1416,7 +1464,7 @@ function closureMethod() {
       num(() => `n = <b>${n(r.factor, 2)}</b> (${r.governing.name.toLowerCase()});   P<sub>y</sub> = ${n(j.pressure, 3)} × ${n(r.factor, 4)} = <b>${n(r.yieldPressure, 2)} MPa</b> (${n(r.yieldPressure * PSI_PER_MPA, 0)} psi);   ${r.ok ? `n ≥ SF (${n(j.designFactor, 2)}): it holds the design factor` : `n &lt; SF (${n(j.designFactor, 2)}): below the design factor`}`),
       'The joint’s safety factor, and the pressure at which its weakest place starts to yield.'),
     eq('11. &nbsp;s = π · (D<sub>o</sub> + D<sub>i</sub>)/2 / N;   e/d ≥ 1.5,   s/d ≥ 3,   L<sub>e</sub>/d ≥ 1.5',
-      num(() => `s = π × ${n((j.do + j.di) / 2, 2)} / ${j.bolts} = ${n(r.spacing, 2)} mm;   e/d = ${n(j.edge / j.d, 2)},   s/d = ${n(r.spacing / j.d, 2)},   L<sub>e</sub>/d = ${n(j.engagement / j.d, 2)}`),
+      num(() => `s = π × ${n((j.do + j.di) / 2, 2)} / ${j.bolts} = ${n(r.spacing, 2)} mm;   e/d = ${n(j.edge / j.d, 2)},   s/d = ${n(r.spacing / j.d, 2)},   L<sub>e</sub>/d = ${n(r.engagement / j.d, 2)}`),
       'Rules from experience the sheet checks too: bolts at least 1.5 diameters from the casing’s end keep the holes from tearing out (Shigley; MIT’s minimum is 1.25); at least 3 diameters apart (AISC 360 J3.3 prefers 3, and asks at least 2⅔); and threaded at least 1.5 diameters deep in an aluminum closure (MIT’s Rocket Team).'),
     ...holeEquations(r),
     h('h4', {}, 'What it assumes'),
@@ -1427,7 +1475,8 @@ function closureMethod() {
       h('li', {}, 'The bolts’ tightening (preload) is not counted on: radial bolts hold the closure by shear, not by clamping it.'),
       h('li', {}, 'No stress concentration around the holes, and the casing’s hoop stress there is not added in: the design factor covers them.'),
       h('li', {}, 'The casing’s strength is Casing Design’s, at its temperature; the closure’s is at room temperature.'),
-      h('li', {}, 'The nozzle is as Nozzle Design draws it: straight cones, with no throat land, its outside the casing’s inside. The holes are drilled no deeper than worked out here.'),
+      h('li', {}, 'The seal (an O-ring) is on the chamber’s side of the bolts: a bolt or a hole that goes through into the closure’s hollow or the nozzle’s bore lets no gas past it.'),
+      h('li', {}, 'The nozzle is as Nozzle Design draws it: straight cones, with no throat land, its outside the casing’s inside.'),
       h('li', {}, 'Not checked: whether the closure is long enough along the casing for its O-rings (which go between the pressure and the bolts), and the closure tearing out between its holes and its face toward the chamber.'),
       h('li', {}, 'Bolt strengths are the standards’ minimums. Bolts of unknown origin may be far weaker: buy them to a standard.')),
     h('p', { class: 'wb-note warn' }, 'Predictions, not guarantees. Pressure-test the casing with its closures and bolts with water (a hydrostatic test, safely above the design pressure) before a static fire, as MIT’s Rocket Team requires of every pressure vessel.'),
@@ -1445,7 +1494,7 @@ function closureMethod() {
   ];
 }
 
-/** Equations 12 to 15: the tapped holes against the closure under them, with this joint's numbers. */
+/** Equations 12 to 15: the bolts and their holes against the closure under them, with this joint's numbers. */
 function holeEquations(r) {
   const cl = closureModel();
   const nozzle = cl.end === 'nozzle';
@@ -1455,28 +1504,37 @@ function holeEquations(r) {
   const t = thread(cl.thread);
   const tp = tap(cl.tap) ?? tap('plug');
   const nz = j?.nozzle;
+  const cone = nozzle && j?.thickness == null;
+  const part = nozzle ? 'nozzle' : 'closure';
   const at = (x) => (j.di - nozzleBore(nz, x)) / 2;
   const sideX = () => (at(j.edge - j.d / 2) <= at(j.edge + j.d / 2) ? j.edge - j.d / 2 : j.edge + j.d / 2);
   const apart = (z) => 2 * (j.di / 2 - z) * Math.sin(Math.PI / j.bolts);
   const known = hl && hl.wall != null;
+  const checked = nozzle || j?.thickness != null; // a solid forward closure goes on to its middle
+  const thin = known ? Math.min(hl.wall, hl.sideWall) : null;
+  const holeEnd = known ? Math.min(hl.drillDepth, thin) : null; // a hole that goes through ends at the hollow
   return [
-    eq('12. &nbsp;d<sub>d</sub> = d − p,   L<sub>d</sub> = L<sub>e</sub> + (c + 1) · p,   H = L<sub>d</sub> + 0.300 · d<sub>d</sub>',
-      hl ? `d<sub>d</sub> = ${n(j.d, 3)} − ${n(t.pitch, 4)} = ${n(hl.tapDrill, 3)} mm;   L<sub>d</sub> = ${n(j.engagement, 2)} + (${tp.chamfer} + 1) × ${n(t.pitch, 4)} = ${n(hl.drillDepth, 2)} mm;   H = ${n(hl.drillDepth, 2)} + ${n(DRILL_POINT, 3)} × ${n(hl.tapDrill, 3)} = <b>${n(hl.depth, 2)} mm</b>` : null,
-      'Each hole in the closure is a blind tapped hole, drilled with the tap drill (about d − p). It goes past the full thread by the threads the tap’s tip cuts short, its chamfer c (a plug tap up to 5, a bottoming tap about 1½: Machinery’s Handbook), and a pitch more (Kennametal’s rule for blind holes). A 118° drill’s point then goes (dd/2) / tan 59° = 0.300 dd further.'),
-    nozzle
-      ? eq('13. &nbsp;D<sub>n</sub> = D<sub>e</sub> − 2x · tan α (exit to throat), &nbsp;D<sub>t</sub> + 2(x − L<sub>div</sub>) · tan β (throat to chamber);   h = (D<sub>i</sub> − D<sub>n</sub>)/2',
-        known ? `x = e + x<sub>e</sub> = ${n(j.edge, 2)} + ${n(nz.exitOut, 2)} = ${n(hl.position, 2)} mm from the exit:   D<sub>n</sub> = ${n(hl.bore, 2)} mm;   h = (${n(j.di, 2)} − ${n(hl.bore, 2)})/2 = <b>${n(hl.wall, 2)} mm</b>, ${n(hl.sideWall, 2)} mm at the hole’s side (${n(sideX() + nz.exitOut, 2)} mm from the exit)`
+    eq('12. &nbsp;d<sub>d</sub> = d − p,   L<sub>d</sub> = (L − t) + (c + 1) · p,   H = L<sub>d</sub> + 0.300 · d<sub>d</sub>',
+      hl ? `L − t = ${n(j.length, 2)} − ${n(r.t, 3)} = ${n(r.reach, 2)} mm;   d<sub>d</sub> = ${n(j.d, 3)} − ${n(t.pitch, 4)} = ${n(hl.tapDrill, 3)} mm;   L<sub>d</sub> = ${n(r.reach, 2)} + (${tp.chamfer} + 1) × ${n(t.pitch, 4)} = ${n(hl.drillDepth, 2)} mm;   H = ${n(hl.drillDepth, 2)} + ${n(DRILL_POINT, 3)} × ${n(hl.tapDrill, 3)} = <b>${n(hl.depth, 2)} mm</b>` : null,
+      'A bolt L long under its head goes through the casing wall (t) and reaches L − t into the closure. Its tapped hole is drilled with the tap drill (about d − p), past the bolt’s end by the threads the tap’s tip cuts short, its chamfer c (a plug tap up to 5, a bottoming tap about 1½: Machinery’s Handbook), and a pitch more (Kennametal’s rule for blind holes). A 118° drill’s point then goes (dd/2) / tan 59° = 0.300 dd further.'),
+    cone
+      ? eq('13. &nbsp;D<sub>n</sub> = D<sub>e</sub> − 2x · tan α (exit to throat), &nbsp;D<sub>t</sub> + 2(x − L<sub>div</sub>) · tan β (throat to chamber);   t<sub>c</sub> = (D<sub>i</sub> − D<sub>n</sub>)/2',
+        known ? `x = e + x<sub>e</sub> = ${n(j.edge, 2)} + ${n(nz.exitOut, 2)} = ${n(hl.position, 2)} mm from the exit:   D<sub>n</sub> = ${n(hl.bore, 2)} mm;   t<sub>c</sub> = (${n(j.di, 2)} − ${n(hl.bore, 2)})/2 = <b>${n(hl.wall, 2)} mm</b>, ${n(hl.sideWall, 2)} mm at the hole’s side (${n(sideX() + nz.exitOut, 2)} mm from the exit)`
           : hl ? `The bolts miss the nozzle: the holes’ middle is ${n(hl.position, 2)} mm from its exit, and it is ${n(hl.length, 2)} mm long.` : null,
-        'A nozzle is a ring around its gas passage. Its bore at the bolts comes from Nozzle Design’s cones: from the exit (De) to the throat (Dt) at the divergence half-angle α, then to the chamber at the convergence half-angle β; x is measured in from the exit, which stands xe past the casing’s end. The wall is thinnest at the side of the hole toward the wider end of the cone.')
-      : eq('13. &nbsp;h = (D<sub>i</sub> − D<sub>h</sub>)/2',
-        known ? `h = (${n(j.di, 2)} − ${n(j.hollow, 2)})/2 = <b>${n(hl.wall, 2)} mm</b>${j.hollow > 0 ? '' : ' (solid: to the middle)'}` : null,
-        'The closure under the bolts: from the casing’s inside to the hollow in the closure (Dh across), or to its middle when it is solid.'),
-    eq('14. &nbsp;m = min(h − H, &nbsp;h<sub>side</sub> − L<sub>d</sub>),   m ≥ 0',
-      known ? `m = min(${n(hl.wall, 2)} − ${n(hl.depth, 2)}, ${n(hl.sideWall, 2)} − ${n(hl.drillDepth, 2)}) = <b>${n(hl.left, 2)} mm</b>${nozzle || j.hollow > 0 ? (hl.left < 0 ? ': below 0, the holes break through' : hl.left < THIN_UNDER_HOLE ? `: under ${THIN_UNDER_HOLE} mm, cautioned` : ': they do not break through') : ''}` : null,
-      'The metal left under each hole: from the tip of the drill’s point at the hole’s middle, and from the bottom of the drilled hole at its sides. Below 0 the hole comes out into the nozzle’s bore or the closure’s hollow, and the joint cannot be made so. Under 1 mm the sheet cautions: a hole drilled a little deep would break through.'),
-    eq('15. &nbsp;s<sub>z</sub> = 2 · (D<sub>i</sub>/2 − z) · sin(180°/N):   s<sub>z</sub> ≥ d at z = L<sub>e</sub>,   s<sub>z</sub> ≥ d<sub>d</sub> at z = L<sub>d</sub>',
-      hl && j.bolts > 1 ? `at L<sub>e</sub>: 2 × (${n(j.di / 2, 2)} − ${n(j.engagement, 2)}) × sin(180°/${j.bolts}) = ${n(apart(j.engagement), 2)} mm ${apart(j.engagement) >= j.d ? '≥' : '&lt;'} ${n(j.d, 3)};   at L<sub>d</sub>: ${n(apart(hl.drillDepth), 2)} mm ${apart(hl.drillDepth) >= hl.tapDrill ? '≥' : '&lt;'} ${n(hl.tapDrill, 3)}` : null,
-      'Radial holes come together toward the middle: N of them around the closure are sz apart, centre to centre, z in from the casing’s inside. Bolts that would touch cannot be fitted; drilled holes that run into each other near their bottoms are cautioned of.'),
+        'The nozzle’s thickness under the bolts. A nozzle is a ring around its gas passage; its bore at the bolts comes from Nozzle Design’s cones: from the exit (De) to the throat (Dt) at the divergence half-angle α, then to the chamber at the convergence half-angle β; x is measured in from the exit, which stands xe past the casing’s end. The wall is thinnest at the side of the hole toward the wider end of the cone. (A nozzle whose bolts go into a housing around an insert: enter the housing’s thickness instead.)')
+      : eq(`13. &nbsp;t<sub>c</sub> = ${j?.thickness != null ? 'as entered' : 'D<sub>i</sub>/2'}`,
+        known ? `t<sub>c</sub> = <b>${n(hl.wall, 2)} mm</b>${j.thickness != null ? '' : ` = ${n(j.di, 2)}/2 (solid: to its middle)`}` : null,
+        `The ${nozzle ? 'nozzle’s' : 'closure’s'} thickness under the bolts, from the casing’s inside to its ${nozzle ? 'bore' : 'hollow'}: as entered, for a hollow or cup-shaped closure or a nozzle’s housing; a solid closure’s goes to its middle.`),
+    eq(checked
+      ? '14. &nbsp;L<sub>e</sub> = min(L − t, t<sub>c</sub>),   m = min(t<sub>c</sub> − H, &nbsp;t<sub>c,side</sub> − L<sub>d</sub>),   L<sub>max</sub> = t + t<sub>c</sub>'
+      : '14. &nbsp;L<sub>e</sub> = L − t,   m = t<sub>c</sub> − H',
+    known ? (checked
+      ? `L<sub>e</sub> = min(${n(r.reach, 2)}, ${n(thin, 2)}) = <b>${n(r.engagement, 2)} mm</b>${r.through ? `: the bolts go through the ${part}` : ''};   m = min(${n(hl.wall, 2)} − ${n(hl.depth, 2)}, ${n(hl.sideWall, 2)} − ${n(hl.drillDepth, 2)}) = <b>${n(hl.left, 2)} mm</b>${hl.left < 0 ? ': drilled and tapped through' : ''};   L<sub>max</sub> = ${n(r.t, 3)} + ${n(thin, 2)} = <b>${n(hl.maxLength, 2)} mm</b>`
+      : `L<sub>e</sub> = ${n(j.length, 2)} − ${n(r.t, 3)} = <b>${n(r.engagement, 2)} mm</b>;   m = ${n(hl.wall, 2)} − ${n(hl.depth, 2)} = <b>${n(hl.left, 2)} mm</b>`) : null,
+    'The thread that holds the bolt in the closure is the bolt past the casing wall, up to the closure’s thickness under it: a longer bolt goes through, into the hollow (or the nozzle’s bore), and its end holds nothing. Lmax is the longest bolt that ends inside. m is the metal left under each hole, from the tip of the drill’s point at the hole’s middle and from the bottom of the drilled hole at its sides; below 0 the hole is drilled and tapped through. The O-ring, between the bolts and the chamber, keeps the gas from them.'),
+    eq('15. &nbsp;s<sub>z</sub> = 2 · (D<sub>i</sub>/2 − z) · sin(180°/N):   s<sub>z</sub> ≥ d at z = L − t,   s<sub>z</sub> ≥ d<sub>d</sub> at the holes’ end',
+      hl && j.bolts > 1 ? `at L − t: 2 × (${n(j.di / 2, 2)} − ${n(r.reach, 2)}) × sin(180°/${j.bolts}) = ${n(apart(r.reach), 2)} mm ${apart(r.reach) >= j.d ? '≥' : '&lt;'} ${n(j.d, 3)}${known ? `;   at ${n(holeEnd, 2)}: ${n(apart(holeEnd), 2)} mm ${apart(holeEnd) >= hl.tapDrill ? '≥' : '&lt;'} ${n(hl.tapDrill, 3)}` : ''}` : null,
+      'Radial holes come together toward the middle: N of them around the closure are sz apart, centre to centre, z in from the casing’s inside. Bolts that would touch cannot be fitted; drilled holes that run into each other near their bottoms (or at the hollow, where they go through) are cautioned of.'),
   ];
 }
 
@@ -1816,8 +1874,24 @@ function modelOf(r) {
     eng: { ...base.eng, ...saved.eng },
     grain: saved.grain ?? base.grain,
     ...(saved.casing ? { casing: { ...suggestedCasing(saved.chamber?.diameter ?? base.chamber.diameter), ...saved.casing } } : {}),
-    ...(saved.closure ? { closure: { ...defaultClosure(), ...saved.closure } } : {}),
+    ...(saved.closure ? { closure: closureOf(saved, saved.chamber?.diameter ?? base.chamber.diameter) } : {}),
   };
+}
+
+/**
+ * A saved closure, with what was added since filled in. One saved before bolts had a length kept
+ * the thread they engage in the closure instead: the same bolt is that, plus the casing wall it
+ * goes through first (the casing's then, Casing Design's or the one it suggested).
+ */
+function closureOf(saved, chamberDiameter) {
+  const cl = { ...defaultClosure(), ...saved.closure };
+  if (saved.closure.length == null && Number.isFinite(saved.closure.engagement)) {
+    const casing = saved.casing?.set ? { ...suggestedCasing(chamberDiameter), ...saved.casing } : suggestedCasing(chamberDiameter);
+    cl.length = Number((saved.closure.engagement + casing.wall).toPrecision(12));
+  }
+  delete cl.engagement;
+  delete cl.hollow; // never published: the closure's thickness took its place
+  return cl;
 }
 
 // ------------------------------------------------------------------ home: your motors
