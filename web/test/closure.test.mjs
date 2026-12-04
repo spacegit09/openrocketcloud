@@ -5,7 +5,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  BOLT_GRADES, IN, MODES, SHEAR_YIELD, THREADS, boltGrade, closureDesign, closureInputs, closureMaterials, defaultClosure, rootDiameter, thread,
+  BOLT_GRADES, DRILL_POINT, IN, MODES, SHEAR_YIELD, THREADS, boltGrade, closureDesign, closureInputs, closureMaterials, defaultClosure, nozzleBore,
+  nozzleLength, rootDiameter, thread,
 } from '../src/motor/closure.js';
 import { MPA_PER_KSI, casingResult, materialProperties, suggestedCasing } from '../src/motor/casing.js';
 
@@ -47,8 +48,8 @@ test('bolt grades: the standards’ minimum strengths, yield below tensile', () 
 // 40 ksi. Their bearing ("compressive") check is this one, exactly; their net tension takes the
 // head's diameter (0.531 in) off the case, as this one does with that as the hole.
 const MIT = {
-  end: 'forward', pressure: 1500, di: 5.5, do: 6, casingFty: 40000, bolts: 16, rows: 2, d: 0.25, root: 0.25 - 1.299038 / 20,
-  threadsInShear: true, boltSy: 130000, hole: 0.531, edge: 1.25 * 0.25 + 0.3, engagement: 0.375, closureFty: 40000, designFactor: 2,
+  end: 'forward', pressure: 1500, di: 5.5, do: 6, casingFty: 40000, bolts: 16, rows: 2, d: 0.25, pitch: 1 / 20, root: 0.25 - 1.299038 / 20,
+  threadsInShear: true, boltSy: 130000, hole: 0.531, edge: 1.25 * 0.25 + 0.3, engagement: 0.375, tap: 'plug', hollow: 0, closureFty: 40000, designFactor: 2,
 };
 
 test('MIT’s radial bolt example: the force, the bearing and net tension factors of safety', () => {
@@ -136,6 +137,12 @@ test('what a joint cannot be, in the site’s words', () => {
   bad({ casingFty: NaN }, /Enter the casing’s yield strength/);
   bad({ end: 'nozzle', dt: 5.5 }, /throat is as wide as the casing’s inside/);
   bad({ designFactor: -1 }, /Enter the design factor/);
+  bad({ pitch: 0 }, /Enter the thread’s pitch/);
+  bad({ tap: 'spiral' }, /Choose the tap the holes are threaded with/);
+  bad({ hollow: -1 }, /Enter the hollow in the closure at the bolts/);
+  bad({ hollow: null }, /Enter the hollow in the closure at the bolts/);
+  bad({ hollow: 5.5 }, /hollow in the closure is as wide as the casing’s inside/);
+  bad({ end: 'nozzle', nozzle: { entrance: 5.5, throat: 1, exit: 3, convergence: 35, divergence: 12, exitOut: null } }, /how far the nozzle’s exit stands out/);
 });
 
 test('cautions: edge distance, spacing, engagement, design factor, rows', () => {
@@ -168,4 +175,124 @@ test('the page’s closure: pressure from the motor, the casing or one’s own; 
   assert.equal(closureInputs({ ...cl, threadsInShear: 'no' }, { casing, peak: 5 }).inputs.threadsInShear, false);
   // The default closure: 6061-T6 (Nakka's table), M5 class 8.8 in 5.5 mm holes.
   assert.deepEqual([cl.fty, cl.sy, cl.hole, thread(cl.thread).d], [materialProperties('6061-t6').fty, 640, 5.5, 5]);
+});
+
+// 8 M5 bolts (pitch 0.8, tap drill 4.2), 8 mm of thread, in a 75 mm bore: the holes, worked by hand.
+const JOINT = {
+  end: 'forward', pressure: 5, di: 75, do: 81, casingFty: 400, bolts: 8, rows: 1, d: 5, pitch: 0.8, root: 5 - 1.226869 * 0.8,
+  threadsInShear: true, boltSy: 640, hole: 5.5, edge: 10, engagement: 8, tap: 'plug', hollow: 0, closureFty: 241.325, designFactor: 2,
+};
+const POINT = 4.2 * 0.5 / Math.tan(59 * Math.PI / 180); // 1.2617 mm: a 118° drill's point
+
+test('the tapped holes: drilled past the thread by the tap’s chamfer and a pitch, then the drill’s point', () => {
+  near(DRILL_POINT, 0.30044, 1e-4, '118° point / diameter');
+  const plug = closureDesign(JOINT).hole;
+  near(plug.tapDrill, 4.2, 1e-12, 'tap drill d − p');
+  near(plug.past, 6 * 0.8, 1e-12, 'plug: 5 threads of chamfer and one pitch');
+  near(plug.drillDepth, 12.8, 1e-12, 'Ld');
+  near(plug.depth, 12.8 + POINT, 1e-12, 'H');
+  near(plug.wall, 37.5, 1e-12, 'a solid closure: to its middle');
+  const bottoming = closureDesign({ ...JOINT, tap: 'bottoming' }).hole;
+  near(bottoming.drillDepth, 8 + 2.5 * 0.8, 1e-12, 'bottoming: 1½ threads and one pitch');
+  const r = closureDesign(JOINT);
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.notes.join(' '), '', 'a solid closure 75 mm across: nothing to say');
+});
+
+test('a hollow forward closure: the holes against the hollow', () => {
+  // 50 mm hollow: 12.5 mm of closure under the bolts, against holes 14.06 deep: through by 1.56.
+  let r = closureDesign({ ...JOINT, hollow: 50 });
+  near(r.hole.wall, 12.5, 1e-12, 'h');
+  near(r.hole.left, 12.5 - 12.8 - POINT, 1e-12, 'm');
+  assert.equal(r.ok, false, 'not made so, whatever its safety factors');
+  assert.deepEqual(r.problems.map((p) => p.id), ['breaksThrough']);
+  near(r.hole.maxEngagement, 12.5 - POINT - 4.8, 1e-12, 'the most thread that fits');
+  assert.match(r.problems[0].text, /^The tapped holes break through into the closure’s hollow: the closure is 12\.50 mm thick under the bolts, and each hole goes 14\.06 mm deep \(8\.00 of thread, 4\.80 for the tap’s chamfer and a pitch, 1\.26 for the drill’s point\)\. Hot gas would leak along the bolts, past the seals\. At most 6\.44 mm of thread fits here with a plug tap \(9\.24 with a bottoming tap\)/);
+  assert.equal(r.problems[0].short, 'its tapped holes break through into the closure’s hollow');
+  // 45 mm: 0.94 mm left, cautioned; 40 mm: 3.44, nothing said.
+  r = closureDesign({ ...JOINT, hollow: 45 });
+  assert.deepEqual(r.problems, []);
+  assert.match(r.notes.join(' '), /Only 0\.94 mm of metal is left between the bottom of each hole and the closure’s hollow/);
+  r = closureDesign({ ...JOINT, hollow: 40 });
+  near(r.hole.left, 17.5 - 12.8 - POINT, 1e-12, 'm');
+  assert.equal(r.notes.join(' '), '');
+  // A hollow so wide no thread fits.
+  assert.match(closureDesign({ ...JOINT, hollow: 66 }).problems[0].text, /No thread fits here: use a smaller hollow, or smaller bolts\.$/);
+});
+
+// A nozzle as Nozzle Design draws it: 75 mm entrance, 20 mm throat, 50 mm exit, 35° in, 12° out.
+const NOZZLE = { entrance: 75, throat: 20, exit: 50, convergence: 35, divergence: 12, exitOut: 0 };
+const tan12 = Math.tan(12 * Math.PI / 180);
+
+test('the nozzle’s bore along it, from its exit to the chamber', () => {
+  const ldiv = 15 / tan12;
+  const lconv = 27.5 / Math.tan(35 * Math.PI / 180);
+  near(nozzleLength(NOZZLE), ldiv + lconv, 1e-12, 'length');
+  near(nozzleBore(NOZZLE, 0), 50, 1e-12, 'the exit');
+  near(nozzleBore(NOZZLE, 8), 50 - 16 * tan12, 1e-12, 'in the divergent cone');
+  near(nozzleBore(NOZZLE, ldiv), 20, 1e-12, 'the throat');
+  near(nozzleBore(NOZZLE, ldiv + 10), 20 + 20 * Math.tan(35 * Math.PI / 180), 1e-12, 'in the convergent cone');
+  near(nozzleBore(NOZZLE, ldiv + lconv), 75, 1e-12, 'the entrance');
+  assert.equal(nozzleBore(NOZZLE, ldiv + lconv + 0.1), null, 'the chamber');
+  assert.equal(nozzleBore(NOZZLE, -0.1), null, 'behind the exit');
+  near(nozzleBore({ ...NOZZLE, exitOut: 5 }, 3), 50 - 16 * tan12, 1e-12, 'its exit 5 mm out: 8 mm from it');
+});
+
+test('a nozzle’s wall under the bolts: thinnest at the holes’ side toward the exit', () => {
+  const noz = { ...JOINT, end: 'nozzle', dt: 20, edge: 8, nozzle: NOZZLE };
+  let r = closureDesign(noz);
+  near(r.hole.bore, 50 - 16 * tan12, 1e-12, 'bore at the bolts');
+  near(r.hole.wall, (75 - 50 + 16 * tan12) / 2, 1e-12, 'h at the middle');
+  near(r.hole.sideWall, (75 - 50 + 11 * tan12) / 2, 1e-12, 'h at the side toward the exit');
+  near(r.hole.left, Math.min(r.hole.wall - 12.8 - POINT, r.hole.sideWall - 12.8), 1e-12, 'm');
+  assert.ok(r.hole.left > 0 && r.hole.left < 1, `left ${r.hole.left}`);
+  assert.match(r.notes.join(' '), /Only 0\.14 mm of metal is left between the bottom of each hole and the nozzle’s bore/);
+  // 10 mm of thread: through.
+  r = closureDesign({ ...noz, engagement: 10 });
+  assert.deepEqual(r.problems.map((p) => p.id), ['breaksThrough']);
+  assert.match(r.problems[0].text, /^The tapped holes break through into the nozzle’s bore: the nozzle is 13\.67 mm thick under the bolts/);
+  assert.match(r.problems[0].text, /use less engagement, smaller bolts, or bolts nearer the throat, where the nozzle is thicker\.$/);
+  // Nearer the throat, thicker: 20 mm from the exit, 10 mm of thread fits.
+  r = closureDesign({ ...noz, engagement: 10, edge: 20 });
+  assert.deepEqual(r.problems, []);
+  // Off the nozzle: behind its exit, or past its entrance.
+  r = closureDesign({ ...noz, nozzle: { ...NOZZLE, exitOut: -10 } });
+  assert.deepEqual(r.problems.map((p) => p.id), ['offNozzle']);
+  assert.match(r.problems[0].text, /the holes are behind the nozzle’s exit, which is 10\.00 mm inside the casing’s end/);
+  r = closureDesign({ ...noz, edge: 115 });
+  assert.match(r.problems[0].text, /the middle of the holes is 115\.00 mm in from the nozzle’s exit, and the nozzle \(Nozzle Design\) runs 109\.84 mm from its exit to the chamber/);
+  assert.equal(r.ok, false);
+  // Not known yet: no check of the holes.
+  r = closureDesign({ ...noz, nozzle: null });
+  assert.equal(r.hole, null);
+  assert.deepEqual(r.problems, []);
+});
+
+test('radial holes come together toward the middle of a small closure', () => {
+  // 12 M5 bolts in a 30 mm bore: 8 mm in, their tips 3.62 mm apart, centre to centre.
+  const small = { ...JOINT, di: 30, do: 33, bolts: 12, edge: 8 };
+  let r = closureDesign(small);
+  assert.deepEqual(r.problems.map((p) => p.id), ['boltsMeet']);
+  assert.match(r.problems[0].text, /12 bolts 8\.00 mm into a closure 30\.00 mm across come within 3\.62 mm of each other/);
+  // 5 mm in, the bolts clear; their drilled holes, 9.8 deep, do not.
+  r = closureDesign({ ...small, engagement: 5 });
+  assert.deepEqual(r.problems, []);
+  assert.match(r.notes.join(' '), /drilled holes run into each other near their bottoms: 12 holes 9\.80 mm deep/);
+  // Two bolts opposite each other, past the middle.
+  assert.match(closureDesign({ ...small, bolts: 2, engagement: 16 }).problems[0].text, /reach past its middle/);
+});
+
+test('the page’s closure: the tap, the hollow and the nozzle’s shape', () => {
+  const casing = { ...casingResult(suggestedCasing(75)), outerDiameter: suggestedCasing(75).outerDiameter };
+  const cl = defaultClosure();
+  assert.deepEqual([cl.tap, cl.hollow, cl.exitOut], ['plug', 0, 0]);
+  const fwd = closureInputs(cl, { casing, peak: 5, nozzle: NOZZLE });
+  assert.equal(fwd.inputs.nozzle, null, 'the forward closure has no nozzle');
+  assert.equal(fwd.nozzleNote, null);
+  assert.equal(fwd.inputs.pitch, 0.8);
+  const noz = closureInputs({ ...cl, end: 'nozzle', exitOut: 3 }, { casing, peak: 5, throat: 20, nozzle: { ...NOZZLE, exitOut: undefined } });
+  assert.deepEqual(noz.inputs.nozzle, { ...NOZZLE, exitOut: 3 });
+  const unknown = closureInputs({ ...cl, end: 'nozzle' }, { casing, peak: 5 });
+  assert.match(unknown.nozzleNote, /nozzle’s shape comes from Nozzle Design once the motor is worked out/);
+  assert.equal(closureDesign(unknown.inputs).hole, null);
 });

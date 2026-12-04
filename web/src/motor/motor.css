@@ -205,7 +205,7 @@ body.workbook-page { height: 100vh; display: flex; flex-direction: column; overf
 .wb-closure-table tr.weakest td { font-weight: 700; }
 .wb-closure-drawing { display: grid; gap: 8px; justify-items: center; }
 .wb-drawing.closure.end { width: min(230px, 100%); }
-.wb-drawing.closure.section { width: min(440px, 100%); }
+.wb-drawing.closure.section { width: min(470px, 100%); }
 .wb-drawing.closure .wall-ring { fill: var(--muted); }
 .wb-drawing.closure .closure-face { fill: color-mix(in srgb, var(--srm-blue) 14%, var(--srm-paper)); }
 .wb-drawing.closure .closure-body { fill: color-mix(in srgb, var(--srm-blue) 14%, var(--srm-paper)); stroke: var(--srm-ink); stroke-width: 1; }
@@ -213,6 +213,11 @@ body.workbook-page { height: 100vh; display: flex; flex-direction: column; overf
 .wb-drawing.closure .hole { fill: var(--srm-paper); stroke: var(--srm-ink); stroke-width: 1; }
 .wb-drawing.closure .hole.tight { stroke: var(--srm-red); stroke-width: 1.5; }
 .wb-drawing.closure .bolt { fill: color-mix(in srgb, var(--srm-ink) 45%, var(--srm-paper)); stroke: var(--srm-ink); stroke-width: 1; }
+.wb-drawing.closure .tap-hole { fill: var(--srm-paper); stroke: var(--srm-ink); stroke-width: 1; }
+.wb-drawing.closure .tap-hole.through { fill: color-mix(in srgb, var(--srm-red) 22%, var(--srm-paper)); stroke: var(--srm-red); stroke-width: 1.5; }
+.wb-drawing.closure .break { fill: none; stroke: var(--srm-ink); stroke-width: 1.3; stroke-linejoin: round; }
+.wb-drawing.closure .dim-arrow { fill: var(--srm-red); }
+.wb-drawing.closure .hidden-line { fill: none; stroke: var(--srm-ink); stroke-width: 1; stroke-dasharray: 4 3; }
 .wb-drawing.closure .dim { stroke: var(--srm-red); stroke-width: 1; }
 .wb-drawing.closure text.dim-label { fill: var(--srm-red); font-size: 12px; }
 .wb-drawing.closure text.part { fill: var(--srm-ink); font-size: 11.5px; }

@@ -226,7 +226,14 @@ the clear distance from the hole to the casing's end (AISC 360 J3.10), the casin
 through the ring of holes, and bearing in the closure's threads. The smallest safety factor is the
 joint's, against a design factor (2 by default, MIT's), and the pressure it yields at is the design
 pressure times it. It cautions below 1.5 bolt diameters from the end, 3 apart (AISC 360 J3.3) and
-1.5 deep in the closure. The casing comes from Casing Design; bolts from ISO 898-1, ISO 3506-1, SAE
+1.5 deep in the closure. It also checks that the joint can be made: each bolt's blind tapped hole is
+drilled past its thread by the tap's chamfer and a pitch (Machinery's Handbook; Kennametal) and then
+the drill's 118° point, and the closure under it must be deeper than that: a hollow forward closure
+to its hollow, a nozzle to its bore at the bolts (Nozzle Design's cones, its exit flush with the
+casing's end or as far out as entered). A hole that comes out into the gas, bolts that miss the
+nozzle, or bolts that run into each other toward the middle are said to keep the joint from being
+made, whatever its safety factors; less than 1 mm of metal under a hole, or drilled holes that meet,
+are cautioned of. The casing comes from Casing Design; bolts from ISO 898-1, ISO 3506-1, SAE
 J429 and ASTM A574 (metric and Unified threads, with clearance holes); the closure's material from
 Nakka's table. Its second tab at the bottom, "Equations and method", sets out every equation with
 the joint's numbers in it, what it assumes and its references. Once anything on its sheet is

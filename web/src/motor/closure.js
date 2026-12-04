@@ -12,6 +12,13 @@
 // safety factor is the one over the other. The smallest is the joint's. Stresses grow with the
 // pressure, so the pressure at which the first part yields is the design pressure times it.
 //
+// The bolts' holes in the closure are blind tapped holes, and the closure has to be deep enough under
+// them: a nozzle is a ring round its gas passage, and a forward closure may be hollow. Each hole goes
+// past its full thread by the threads the tap's tip cuts short and one pitch more (Machinery's
+// Handbook's chamfers; Kennametal's rule for blind holes), and then the drill's 118° point. A hole
+// that comes out into the nozzle's bore or the closure's hollow lets hot gas along the bolt, past
+// the seals: the joint cannot be made so, whatever its safety factors.
+//
 // The page's units: millimetres, MPa and newtons (MPa × mm² = N).
 
 import { CASING_MATERIALS, MPA_PER_KSI, materialProperties } from './casing.js';
@@ -72,6 +79,20 @@ export const PRESSURE_FROM = [
   ['entered', 'My own pressure'],
 ];
 
+/**
+ * Taps, with the threads their tip cuts short (the chamfer), the most of each kind's range in
+ * Machinery's Handbook: plug taps 3 to 5 threads, bottoming taps about 1½.
+ */
+export const TAPS = [
+  { id: 'plug', label: 'Plug tap (the usual)', chamfer: 5 },
+  { id: 'bottoming', label: 'Bottoming tap', chamfer: 1.5 },
+];
+export const tap = (id) => TAPS.find((t) => t.id === id) ?? null;
+/** A 118° drill's point is (D/2) / tan 59° long: 0.300 of the drill's diameter. */
+export const DRILL_POINT = 0.5 / Math.tan(59 * Math.PI / 180);
+/** Less metal than this under a hole is cautioned of, mm (ours: a hole drilled a little deep). */
+export const THIN_UNDER_HOLE = 1;
+
 /** The bolted closure of a motor that has none yet: 8 M5 bolts, class 8.8, into a 6061-T6 closure. */
 export function defaultClosure() {
   const closure = materialProperties('6061-t6');
@@ -79,7 +100,7 @@ export function defaultClosure() {
   return {
     set: false, end: 'forward', pressureFrom: 'motor', pressure: null, designFactor: 2,
     bolts: 8, rows: 1, thread: 'M5', grade: g.id, sy: g.sy, su: g.su, threadsInShear: 'yes',
-    hole: 5.5, edge: 8, engagement: 8, material: '6061-t6', fty: closure.fty, ftu: closure.ftu,
+    hole: 5.5, edge: 8, engagement: 8, tap: 'plug', hollow: 0, exitOut: 0, material: '6061-t6', fty: closure.fty, ftu: closure.ftu,
   };
 }
 
@@ -95,14 +116,40 @@ export const MODES = {
 };
 
 /**
+ * The nozzle's gas passage across, mm, at `x` mm in from the casing's end, as Nozzle Design draws it:
+ * a cone from the exit to the throat, at the divergence half-angle, and one from the throat to the
+ * chamber at the convergence half-angle. `nz`: { entrance (the chamber's diameter), throat, exit,
+ * convergence, divergence (degrees), exitOut (how far the exit stands out past the casing's end;
+ * less than 0 inside it) }. Null where there is no nozzle: behind its exit, or past its entrance.
+ */
+export function nozzleBore(nz, x) {
+  const s = x + nz.exitOut; // from the exit, forward
+  const ta = Math.tan(nz.divergence * Math.PI / 180);
+  const tb = Math.tan(nz.convergence * Math.PI / 180);
+  const ldiv = (nz.exit - nz.throat) / 2 / ta;
+  const lconv = (nz.entrance - nz.throat) / 2 / tb;
+  if (!(s >= 0 && s <= ldiv + lconv)) return null;
+  return s <= ldiv ? nz.exit - 2 * s * ta : nz.throat + 2 * (s - ldiv) * tb;
+}
+
+/** The nozzle's length from its exit to the chamber, mm (Nozzle Design's overall length). */
+export function nozzleLength(nz) {
+  return (nz.exit - nz.throat) / 2 / Math.tan(nz.divergence * Math.PI / 180) + (nz.entrance - nz.throat) / 2 / Math.tan(nz.convergence * Math.PI / 180);
+}
+
+/**
  * The joint worked out: {
  *   area, force, perBolt, t, root, shearArea, spacing, netArea,
  *   modes: [{ id, name, stress, allowable, factor, pressure }], governing (a mode), factor (the
- *   smallest), yieldPressure, ok (factor ≥ the design factor), notes (cautions) }.
+ *   smallest), yieldPressure, hole (the tapped holes in the closure, or null while the nozzle is
+ *   not known: { tap, tapDrill, past, drillDepth, point, depth, wall, sideWall, bore, left,
+ *   maxEngagement, position, length }), problems ([{ id, short, text }]: what keeps the joint from
+ *   being made as it is), ok (factor ≥ the design factor, and no problems), notes (cautions) }.
  * Throws for values that cannot be, in the site's words. Inputs (mm, MPa):
  *   end ('forward' or 'nozzle'), pressure, di and do (the casing's inside and outside diameters),
- *   dt (the throat, for the nozzle), casingFty, bolts, rows, d, root, threadsInShear, boltSy, hole,
- *   edge, engagement, closureFty, designFactor.
+ *   dt (the throat, for the nozzle), casingFty, bolts, rows, d, pitch, root, threadsInShear, boltSy,
+ *   hole, edge, engagement, tap, hollow (the forward closure's, across; 0 if solid), nozzle (for
+ *   the nozzle: see nozzleBore; null while not known), closureFty, designFactor.
  *
  *   A   = π/4 Di²                       forward closure (the whole bore)
  *   A   = π/4 (Di² − Dt²)               nozzle (all but the throat)
@@ -115,6 +162,12 @@ export const MODES = {
  *   σnt = F / (π/4 (Do² − Di²) − N dh t) casing net tension     against Fty (casing)
  *   σbc = Fb / (d Le)                   bearing in the closure  against Fty (closure)
  *   n   = allowable / stress;  P_yield = P × min n
+ *
+ *   dd  = d − p                         the tap drill
+ *   Ld  = Le + (c + 1) p                the drilled hole (c: the tap's chamfer, in threads)
+ *   H   = Ld + 0.300 dd                 to the tip of the drill's point
+ *   h   = (Di − Dhollow)/2  or  (Di − Dnozzle(x))/2   the closure under the bolts
+ *   m   = min(h(e) − H, h(e ± d/2) − Ld)   metal left under a hole: below 0, it breaks through
  */
 export function closureDesign(j) {
   const pos = (v, what) => {
@@ -136,6 +189,15 @@ export function closureDesign(j) {
   pos(j.hole, 'the hole diameter');
   pos(j.edge, 'the edge distance');
   pos(j.engagement, 'the thread engagement in the closure');
+  pos(j.pitch, 'the thread’s pitch');
+  const tp = tap(j.tap);
+  if (!tp) throw new Error('Choose the tap the holes are threaded with.');
+  if (j.end === 'nozzle') {
+    if (j.nozzle && !Number.isFinite(j.nozzle.exitOut)) throw new Error('Enter how far the nozzle’s exit stands out past the casing’s end (0 if flush, less than 0 if inside).');
+  } else {
+    if (!(Number.isFinite(j.hollow) && j.hollow >= 0)) throw new Error('Enter the hollow in the closure at the bolts, across (0 if it is solid).');
+    if (j.hollow >= j.di) throw new Error('The hollow in the closure is as wide as the casing’s inside: nothing would be left to hold the bolts.');
+  }
   pos(j.closureFty, 'the closure’s yield strength, Fty');
   pos(j.designFactor, 'the design factor');
   if (j.hole < j.d) throw new Error('The hole in the casing is narrower than the bolt. Enter the hole’s diameter (the bolt’s, or more).');
@@ -170,6 +232,8 @@ export function closureDesign(j) {
   ];
   const governing = modes.reduce((a, b) => (b.factor < a.factor ? b : a));
   const notes = [];
+  const problems = [];
+  const hole = tappedHoles(j, tp, notes, problems);
   if (j.designFactor < 1) notes.push('The design factor is below 1: the joint would yield below its design pressure.');
   else if (j.designFactor < 1.5) notes.push('The design factor is below 1.5. MIT’s Rocket Team asks for 2 or more on every check of a bolted closure.');
   if (j.edge < 1.5 * j.d) {
@@ -182,17 +246,83 @@ export function closureDesign(j) {
   if (t < 0.5 * j.d) notes.push('The casing wall is thinner than half a bolt diameter: bearing on the casing tends to govern. A thicker wall, more bolts or a ring inside the casing spreads the load.');
   return {
     area, force, perBolt, t, dt, root: j.root, shearArea, spacing, netArea, tearLength, modes, governing,
-    factor: governing.factor, yieldPressure: governing.pressure, ok: governing.factor >= j.designFactor, notes,
+    factor: governing.factor, yieldPressure: governing.pressure, hole, problems, ok: governing.factor >= j.designFactor && !problems.length, notes,
   };
+}
+
+/**
+ * The tapped holes in the closure against the closure under them (see closureDesign): pushes what
+ * keeps the joint from being made onto `problems`, and cautions onto `notes`. Null while the
+ * nozzle's shape is not known.
+ */
+function tappedHoles(j, tp, notes, problems) {
+  if (j.end === 'nozzle' && !j.nozzle) return null;
+  const nozzle = j.end === 'nozzle';
+  const tapDrill = j.d - j.pitch;
+  const past = (tp.chamfer + 1) * j.pitch; // drilled past the full thread
+  const drillDepth = j.engagement + past;
+  const point = DRILL_POINT * tapDrill;
+  const depth = drillDepth + point;
+  const boreAt = (x) => (nozzle ? nozzleBore(j.nozzle, x) : j.hollow);
+  const wallAt = (x) => {
+    const b = boreAt(x);
+    return b == null ? null : (j.di - Math.min(b, j.di)) / 2;
+  };
+  const hole = { tap: tp, tapDrill, past, drillDepth, point, depth, wall: null, sideWall: null, bore: null, left: null, maxEngagement: null, position: null, length: null };
+  if (nozzle) {
+    hole.length = nozzleLength(j.nozzle);
+    hole.position = j.edge + j.nozzle.exitOut;
+    if ([j.edge - j.d / 2, j.edge, j.edge + j.d / 2].some((x) => wallAt(x) == null)) {
+      const where = hole.position - j.d / 2 < 0
+        ? (j.nozzle.exitOut < 0 ? `the holes are behind the nozzle’s exit, which is ${fmt(-j.nozzle.exitOut, 2)} mm inside the casing’s end` : 'the holes reach past the nozzle’s exit')
+        : `the middle of the holes is ${fmt(hole.position, 2)} mm in from the nozzle’s exit, and the nozzle (Nozzle Design) runs ${fmt(hole.length, 2)} mm from its exit to the chamber`;
+      problems.push({ id: 'offNozzle', short: 'its bolts miss the nozzle', text: `The bolts miss the nozzle: ${where}. Move the bolts onto the nozzle (the edge distance e), or change how far its exit stands out.` });
+      return hole;
+    }
+  }
+  hole.bore = boreAt(j.edge);
+  hole.wall = wallAt(j.edge);
+  hole.sideWall = nozzle ? Math.min(wallAt(j.edge - j.d / 2), wallAt(j.edge + j.d / 2)) : hole.wall;
+  hole.left = Math.min(hole.wall - depth, hole.sideWall - drillDepth);
+  hole.maxEngagement = Math.min(hole.wall - point, hole.sideWall) - past;
+  const into = nozzle ? 'the nozzle’s bore' : 'the closure’s hollow';
+  if (nozzle || j.hollow > 0) {
+    if (hole.left < 0) {
+      const other = tp.id === 'plug' ? ` (${fmt(hole.maxEngagement + (tp.chamfer - tap('bottoming').chamfer) * j.pitch, 2)} with a bottoming tap)` : '';
+      const room = hole.maxEngagement >= j.pitch
+        ? `At most ${fmt(hole.maxEngagement, 2)} mm of thread fits here with a ${tp.id === 'plug' ? 'plug' : 'bottoming'} tap${other}: use less engagement, smaller bolts, ${nozzle ? 'or bolts nearer the throat, where the nozzle is thicker' : 'or a smaller hollow'}.`
+        : `No thread fits here: ${nozzle ? 'move the bolts nearer the throat, where the nozzle is thicker, or use smaller bolts' : 'use a smaller hollow, or smaller bolts'}.`;
+      problems.push({
+        id: 'breaksThrough', short: `its tapped holes break through into ${into}`,
+        text: `The tapped holes break through into ${into}: the ${nozzle ? 'nozzle' : 'closure'} is ${fmt(Math.min(hole.wall, hole.sideWall), 2)} mm thick under the bolts, and each hole goes ${fmt(depth, 2)} mm deep (${fmt(j.engagement, 2)} of thread, ${fmt(past, 2)} for the tap’s chamfer and a pitch, ${fmt(point, 2)} for the drill’s point). Hot gas would leak along the bolts, past the seals. ${room}`,
+      });
+    } else if (hole.left < THIN_UNDER_HOLE) {
+      notes.push(`Only ${fmt(hole.left, 2)} mm of metal is left between the bottom of each hole and ${into}: a hole drilled a little deep would break through.`);
+    }
+  }
+  // Radial holes come together toward the middle: N of them around the closure, centre to centre z deep.
+  if (j.bolts > 1) {
+    const apart = (z) => 2 * (j.di / 2 - z) * Math.sin(Math.PI / j.bolts);
+    if (apart(j.engagement) < j.d) {
+      problems.push({
+        id: 'boltsMeet', short: 'its bolts run into each other inside the closure',
+        text: `The bolts run into each other inside the closure: ${j.bolts} bolts ${fmt(j.engagement, 2)} mm into a closure ${fmt(j.di, 2)} mm across ${apart(j.engagement) > 0 ? `come within ${fmt(apart(j.engagement), 2)} mm of each other, centre to centre, at their tips (each is ${fmt(j.d, 2)} mm across)` : 'reach past its middle'}. Use fewer bolts, or less engagement.`,
+      });
+    } else if (apart(drillDepth) < tapDrill) {
+      notes.push(`The drilled holes run into each other near their bottoms: ${j.bolts} holes ${fmt(drillDepth, 2)} mm deep in a closure ${fmt(j.di, 2)} mm across. Fewer bolts, less engagement or a bottoming tap keeps them apart.`);
+    }
+  }
+  return hole;
 }
 
 /**
  * The closure as the page holds it (`cl`: see defaultClosure), with what it takes from the rest of
  * the motor: `casing` (casingResult, with its outerDiameter), the motor's peak chamber pressure
- * `peak` (MPa above the air outside, or null if not worked out) and its `throat` (mm, or null).
- * Returns { inputs, pressureNote } for closureDesign, or throws in the site's words.
+ * `peak` (MPa above the air outside, or null if not worked out), its `throat` (mm, or null) and its
+ * `nozzle` ({ entrance, throat, exit, convergence, divergence } from Nozzle Design, or null).
+ * Returns { inputs, pressureNote, nozzleNote } for closureDesign, or throws in the site's words.
  */
-export function closureInputs(cl, { casing, peak = null, throat = null }) {
+export function closureInputs(cl, { casing, peak = null, throat = null, nozzle = null }) {
   let pressure;
   if (cl.pressureFrom === 'motor') {
     if (!(Number.isFinite(peak) && peak > 0)) throw new Error('The motor’s peak chamber pressure shows here once the motor is worked out. Or choose another design pressure.');
@@ -206,12 +336,16 @@ export function closureInputs(cl, { casing, peak = null, throat = null }) {
   if (cl.end === 'nozzle' && !(Number.isFinite(throat) && throat > 0)) {
     pressureNote = 'The throat comes from the motor once it is worked out: until then the nozzle is taken as closing the whole bore (more load).';
   }
+  const nozzleNote = cl.end === 'nozzle' && !nozzle ? 'The nozzle’s shape comes from Nozzle Design once the motor is worked out: until then the holes are not checked against its bore.' : null;
   return {
     pressureNote,
+    nozzleNote,
     inputs: {
       end: cl.end, pressure, di: casing.inside, do: casing.outerDiameter, dt: cl.end === 'nozzle' ? throat : null, casingFty: casing.fty,
-      bolts: cl.bolts, rows: cl.rows, d: t.d, root: rootDiameter(t), threadsInShear: cl.threadsInShear !== 'no', boltSy: cl.sy,
-      hole: cl.hole, edge: cl.edge, engagement: cl.engagement, closureFty: cl.fty, designFactor: cl.designFactor,
+      bolts: cl.bolts, rows: cl.rows, d: t.d, pitch: t.pitch, root: rootDiameter(t), threadsInShear: cl.threadsInShear !== 'no', boltSy: cl.sy,
+      hole: cl.hole, edge: cl.edge, engagement: cl.engagement, tap: cl.tap, hollow: cl.hollow,
+      nozzle: cl.end === 'nozzle' && nozzle ? { ...nozzle, exitOut: cl.exitOut } : null,
+      closureFty: cl.fty, designFactor: cl.designFactor,
     },
   };
 }
