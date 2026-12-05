@@ -106,6 +106,13 @@ public final class SelfTest {
 				System.out.println("ERROR missing motors: " + t);
 				t.printStackTrace(System.out);
 			}
+			try {
+				designMotorChecks(examples);
+			} catch (Throwable t) {
+				failures++;
+				System.out.println("ERROR motors kept in the design: " + t);
+				t.printStackTrace(System.out);
+			}
 		});
 		System.out.println((failures == 0 ? "SELFTEST PASS" : "SELFTEST FAIL") + " checks=" + checks + " failures=" + failures);
 		System.exit(failures == 0 ? 0 : 1);
@@ -367,6 +374,125 @@ public final class SelfTest {
 		OrDoc.keepUnavailableMotors(d0, plain, cleared);
 		check("missing motor: a motor found here and removed by the user is removed",
 				!cleared.get(mountId).v.get("motormount").contains("configid=\"" + key + "\""));
+	}
+
+	/**
+	 * A custom motor someone chose from their own files is kept in the design (DesignMotors): a
+	 * session without the file gets it into OpenRocket's motor database and finds it in the design;
+	 * the file goes with the design only while it uses the motor, and only a change of the
+	 * session's own adds or removes it.
+	 */
+	private static void designMotorChecks(List<Path> examples) throws Exception {
+		Path p = examples.stream().filter(x -> x.getFileName().toString().startsWith("A simple model rocket")).findFirst()
+				.orElse(examples.get(0));
+		System.out.println("Motors kept in the design (" + p.getFileName() + ")");
+		OpenRocketDocument d = new GeneralRocketLoader(p.toFile()).load();
+		MotorMount mount = null;
+		FlightConfigurationId fcid = null;
+		find: for (RocketComponent c : d.getRocket()) {
+			if (c instanceof MotorMount && ((MotorMount) c).isMotorMount()) {
+				for (FlightConfigurationId id : d.getRocket().getIds()) {
+					if (!((MotorMount) c).getMotorConfig(id).isEmpty()) {
+						mount = (MotorMount) c;
+						fcid = id;
+						break find;
+					}
+				}
+			}
+		}
+		check("design motors: the example has a motor", mount != null);
+		if (mount == null) {
+			return;
+		}
+		Motor builtIn = mount.getMotorConfig(fcid).getMotor();
+		String file = "5ca1ab1e-dm38.eng";
+		String att = "att:" + DesignMotors.FOLDER + file;
+		String eng = "; a motor from the motor designer\nDM38-I300 38 330 P 0.290 0.720 DesignClub\n"
+				+ "   0.02 100\n   0.1 450\n   0.6 400\n   1 180\n   1.08 0\n;\n";
+		String data = java.util.Base64.getEncoder().encodeToString(eng.getBytes(StandardCharsets.UTF_8));
+		Model plain = model(d, false);
+		Model withFile = plain.copy();
+		Model.Obj a = new Model.Obj(Model.ATT, Model.DOC, 5000);
+		a.v.put(Model.ATTRS, "");
+		a.k.add("data");
+		a.v.put("data", data);
+		withFile.objs.put(att, a);
+
+		// The file reaches a session that has no such file: its motor joins OpenRocket's.
+		check("design motors: a new file is noticed", DesignMotors.needsLoading(withFile));
+		check("design motors: not in OpenRocket here before", findMotor("DM38-I300") == null);
+		DesignMotors.loadNew(withFile);
+		Motor dm = findMotor("DM38-I300");
+		check("design motors: loaded into OpenRocket's motor database", dm != null);
+		check("design motors: loaded once", !DesignMotors.needsLoading(withFile));
+		if (dm == null) {
+			return;
+		}
+
+		// The design names it: OpenRocket here opens it with the motor.
+		MotorConfiguration chosen = new MotorConfiguration(mount, fcid, mount.getDefaultMotorConfig());
+		chosen.setMotor(dm);
+		mount.setMotorConfig(chosen, fcid);
+		OrDoc.save(d, false);
+		String mountId = ((RocketComponent) mount).getID().toString();
+		Model named = OrDoc.toModel(d, simIds(d), null, withFile, false);
+		check("design motors: the design names the motor by its digest",
+				named.get(mountId).v.get("motormount").contains("<digest>" + ((info.openrocket.core.motor.ThrustCurveMotor) dm).getDigest() + "</digest>"));
+		OpenRocketDocument opened = OrDoc.load(named);
+		MotorMount mount2 = (MotorMount) opened.getRocket().findComponent(((RocketComponent) mount).getID());
+		check("design motors: a design with the file opens with the motor",
+				!mount2.getMotorConfig(fcid).isEmpty() && "DM38-I300".equals(mount2.getMotorConfig(fcid).getMotor().getDesignation()));
+
+		// Snapshots: the file is added with a change of this session's own, kept as it is without.
+		Model added = OrDoc.toModel(d, simIds(d), null, plain, true);
+		check("design motors: chosen here, the file goes with the design",
+				added.objs.containsKey(att) && data.equals(added.get(att).v.get("data")));
+		check("design motors: without a change here, nothing is added",
+				!OrDoc.toModel(d, simIds(d), null, plain, false).objs.containsKey(att));
+		check("design motors: the design's file is kept as it is",
+				data.equals(OrDoc.toModel(d, simIds(d), null, withFile, false).get(att).v.get("data")));
+		List<String> ops = new ArrayList<>();
+		for (Map<String, Object> op : Model.diff(withFile, OrDoc.toModel(d, simIds(d), null, withFile, true))) {
+			if (String.valueOf(op.get("id")).startsWith("att:")) {
+				ops.add(op.get("op") + " " + op.get("id"));
+			}
+		}
+		check("design motors: a design that has the file gets nothing more " + ops, ops.isEmpty());
+
+		// Another motor chosen: the file goes, with a change here only.
+		MotorConfiguration back = new MotorConfiguration(mount, fcid, mount.getDefaultMotorConfig());
+		back.setMotor(builtIn);
+		mount.setMotorConfig(back, fcid);
+		OrDoc.save(d, false);
+		check("design motors: unused, it goes with a change here",
+				!OrDoc.toModel(d, simIds(d), null, withFile, true).objs.containsKey(att));
+		check("design motors: unused, a snapshot without a change keeps it",
+				OrDoc.toModel(d, simIds(d), null, withFile, false).objs.containsKey(att));
+
+		// Opening a design with motor files: written for OpenRocket to read as it starts.
+		String file2 = "0ddba11-dm29.eng";
+		Model start = plain.copy();
+		Model.Obj b = new Model.Obj(Model.ATT, Model.DOC, 5001);
+		b.v.put(Model.ATTRS, "");
+		b.k.add("data");
+		b.v.put("data", java.util.Base64.getEncoder().encodeToString(
+				eng.replace("DM38-I300 38", "DM29-H200 29").getBytes(StandardCharsets.UTF_8)));
+		start.objs.put("att:" + DesignMotors.FOLDER + file2, b);
+		DesignMotors.writeForStart(start);
+		check("design motors: written to the session's motor folder as the design opens",
+				Files.exists(OrDoc.motorDir().resolve(file2)) && !DesignMotors.needsLoading(start));
+	}
+
+	private static Motor findMotor(String designation) {
+		for (info.openrocket.core.database.motor.ThrustCurveMotorSet set : info.openrocket.core.startup.Application
+				.getThrustCurveMotorSetDatabase().getMotorSets()) {
+			for (Motor m : set.getMotors()) {
+				if (designation.equals(m.getDesignation())) {
+					return m;
+				}
+			}
+		}
+		return null;
 	}
 
 	private static boolean touchesMount(List<Map<String, Object>> ops, String mountId) {

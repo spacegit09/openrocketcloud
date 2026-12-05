@@ -32,6 +32,7 @@ import javax.swing.Timer;
 import info.openrocket.core.appearance.DecalImage;
 import info.openrocket.core.document.OpenRocketDocument;
 import info.openrocket.core.document.Simulation;
+import info.openrocket.core.motor.ThrustCurveMotor;
 import info.openrocket.core.rocketcomponent.ComponentChangeEvent;
 import info.openrocket.core.rocketcomponent.FlightConfigurableComponent;
 import info.openrocket.core.rocketcomponent.Rocket;
@@ -98,6 +99,8 @@ final class Bridge implements Link.Handler {
 	// Local edits since the last snapshot.
 	private boolean dirty;
 	private boolean dirtyAll;
+	/** Whether the next snapshot may add or remove the design's motor files (DesignMotors.attach). */
+	private boolean motorsMayChange;
 	private final Set<String> dirtyIds = new HashSet<>();
 
 	private final IdentityHashMap<Simulation, String> simIds = new IdentityHashMap<>();
@@ -190,6 +193,7 @@ final class Bridge implements Link.Handler {
 			OrDoc.adoptPartMeshes(m); // before OpenRocket opens the file, so the first snapshot keeps them
 			OrDoc.writeOrk(m, p);
 			writeMotors(msg.get("motors"));
+			DesignMotors.writeForStart(m); // the custom motor files kept in the design, beside them
 			fileModel = m.copy();
 			Map<String, Object> copy = new HashMap<>(msg);
 			copy.put("_model", m);
@@ -395,6 +399,7 @@ final class Bridge implements Link.Handler {
 
 		scanUndoHistory();
 		rebuild();         // catch up with edits made while OpenRocket was starting
+		motorsMayChange = true; // and the files of its custom motors, if the design lacks them
 		snapshotAndSend(); // simulations/decals as OpenRocket loaded them
 		markSavedIfSynced();
 		sendAttached();
@@ -461,6 +466,7 @@ final class Bridge implements Link.Handler {
 			return;
 		}
 		dirty = true;
+		motorsMayChange = true;
 		debounce.restart();
 	}
 
@@ -490,7 +496,8 @@ final class Bridge implements Link.Handler {
 
 	// =================================================================== document -> model
 
-	private Model snapshot() throws Exception {
+	/** The document as a shared model; {@code motorChange}: see {@link DesignMotors#attach}. */
+	private Model snapshot(boolean motorChange) throws Exception {
 		ensureUniqueComponentIds();
 		List<Simulation> sims = new ArrayList<>(doc.getSimulations());
 		List<String> ids = new ArrayList<>();
@@ -507,7 +514,7 @@ final class Bridge implements Link.Handler {
 			OrDoc.save(doc, false);
 			warmedUp = doc.getRocket().getModID();
 		}
-		Model m = OrDoc.toModel(doc, ids, decals);
+		Model m = OrDoc.toModel(doc, ids, decals, expected, motorChange);
 		Set<String> missingMotors = OrDoc.keepUnavailableMotors(doc, expected, m);
 
 		// Full flight data is serialised only when a simulation produced new results.
@@ -639,9 +646,11 @@ final class Bridge implements Link.Handler {
 		dirtyIds.clear();
 		undoRestoredStamp = null;
 		quietTicks = 0; // the periodic snapshot is only needed after quiet periods
+		boolean motorChange = motorsMayChange;
+		motorsMayChange = false;
 		Model snap;
 		try {
-			snap = snapshot();
+			snap = snapshot(motorChange);
 		} catch (Exception e) {
 			Log.warn("Snapshot failed: " + e);
 			e.printStackTrace(System.out);
@@ -811,7 +820,7 @@ final class Bridge implements Link.Handler {
 				return;
 			}
 			if (dirty) {
-				Model snap = snapshot();
+				Model snap = snapshot(true);
 				List<Map<String, Object>> ops = Model.diff(expected, snap, dirtyAll ? null : new HashSet<>(dirtyIds));
 				if (!ops.isEmpty()) {
 					pending.add(new Pending(nextSeq++, ops));
@@ -866,6 +875,7 @@ final class Bridge implements Link.Handler {
 		boolean reloadRocket;
 		boolean sims;
 		boolean raw;
+		boolean motorFiles; // the design's custom motor files changed (DesignMotors)
 		final List<String[]> leafSets = new ArrayList<>(); // {id, key, xml}
 
 		boolean empty() {
@@ -883,6 +893,11 @@ final class Bridge implements Link.Handler {
 			Model.Obj c = cur.get(id);
 			Model.Obj t = target.get(id);
 			Model.Obj any = t != null ? t : c;
+			if (DesignMotors.isMotorFile(id)) {
+				// Loaded into OpenRocket's motor database, not into the rocket (applyToDocument).
+				plan.motorFiles |= c == null || t == null || !c.v.equals(t.v);
+				continue;
+			}
 			boolean rocket = rocketTarget.contains(id) || rocketCur.contains(id);
 			boolean sim = Model.SIMS.equals(id) || Model.SIMS.equals(any.p);
 			boolean docLevel = Model.RAW.equals(any.t) || Model.ATT.equals(any.t);
@@ -939,6 +954,12 @@ final class Bridge implements Link.Handler {
 	private void applyToDocument(Model cur, Model target) {
 		dropRemovedPartMeshes(cur, target);
 		Plan plan = plan(cur, target);
+		// A custom motor kept in the design that this session has no file of (someone chose it from
+		// their own motors): OpenRocket here gets it, then loads the rocket again to find it.
+		boolean newMotors = plan.motorFiles && DesignMotors.needsLoading(target);
+		if (newMotors) {
+			plan.reloadRocket = true;
+		}
 		if (plan.empty()) {
 			expected = target;
 			deferred = false;
@@ -966,11 +987,17 @@ final class Bridge implements Link.Handler {
 		boolean reloaded = false;
 		applying = true;
 		try {
+			// Only now, with the rocket loaded again right after: until then a snapshot would find
+			// the motor available here yet missing from the rocket, and leave it out.
+			List<ThrustCurveMotor> motorsAdded = newMotors ? DesignMotors.loadNew(target) : Collections.emptyList();
 			if (plan.reloadRocket || !OrDoc.applyLeaves(doc, target, plan.leafSets)) {
 				reloadRocket(target);
 				reloaded = true;
+				if (!motorsAdded.isEmpty()) {
+					DesignMotors.logFound(doc, motorsAdded);
+				}
 			}
-			syncSimulations(target);
+			syncSimulations(target, !motorsAdded.isEmpty());
 			if (plan.raw) {
 				syncDocumentElements(target);
 			}
@@ -1010,14 +1037,16 @@ final class Bridge implements Link.Handler {
 		}
 	}
 
-	private void syncSimulations(Model target) throws Exception {
+	/** {@code motorsArrived}: the rocket was just loaded again for motors received from the design. */
+	private void syncSimulations(Model target, boolean motorsArrived) throws Exception {
 		List<String> want = children(target, Model.SIMS);
-		Model snap = snapshot();
+		Model snap = snapshot(false);
 		Map<String, Simulation> byId = new HashMap<>();
 		for (Simulation s : doc.getSimulations()) {
 			byId.put(simIds.get(s), s);
 		}
 		Set<String> replace = new HashSet<>();
+		Set<String> statusOnly = new HashSet<>();
 		for (String id : want) {
 			Model.Obj t = target.get(id);
 			Model.Obj s = snap.get(id);
@@ -1035,6 +1064,14 @@ final class Bridge implements Link.Handler {
 				}
 			}
 			if (differing.isEmpty()) {
+				continue;
+			}
+			if (motorsArrived && differing.equals(Collections.singleton(Model.ATTRS))) {
+				// The same simulation with another status here, after the rocket was loaded again for
+				// motors this session just received from the design (DesignMotors): out of date, or
+				// unable to run without them before. The design did not change: its status stands.
+				statusOnly.add(id);
+				replace.add(id);
 				continue;
 			}
 			if (differing.equals(Collections.singleton(Model.ATTRS))
@@ -1070,7 +1107,7 @@ final class Bridge implements Link.Handler {
 				boolean current = t.v.containsKey("flightdata")
 						&& Model.basis(target.rocketFingerprint(), t).equals(t.v.get("#basis"));
 				// Results computed for an earlier version of the design are shown as outdated.
-				Simulation fresh = OrDoc.adoptSimulation(doc, loadedSims.get(i), current ? statusOf(t) : "outdated");
+				Simulation fresh = OrDoc.adoptSimulation(doc, loadedSims.get(i), current || statusOnly.contains(id) ? statusOf(t) : "outdated");
 				Log.debug("Replacing simulation " + fresh.getName() + " (" + statusOf(target.get(id)) + ")");
 				Simulation old = byId.get(id);
 				int index = Math.min(i, doc.getSimulationCount());
@@ -1122,7 +1159,7 @@ final class Bridge implements Link.Handler {
 		expected = target;
 		Model snap;
 		try {
-			snap = snapshot();
+			snap = snapshot(false);
 		} catch (Exception e) {
 			Log.warn("Verification snapshot failed: " + e);
 			return;
@@ -1143,7 +1180,7 @@ final class Bridge implements Link.Handler {
 			applying = true;
 			try {
 				reloadRocket(target);
-				syncSimulations(target);
+				syncSimulations(target, false);
 			} catch (Exception e) {
 				Log.warn("Reload failed: " + e);
 			} finally {

@@ -197,7 +197,8 @@ plain words, the casing, the bolted closure, saving, the motor file, "Use in Ope
 dark mode). Grains are SRM's hollow cylinder (BATES) and
 METEOR's other shapes (C-slot, end burner, finocyl, moon burner, rod and tube, star), whose geometry
 is JSRM's, not SRM's. Motors are saved sealed (`MotorDesign` records, `motorDesigns` function),
-download as RASP .eng files, and go into OpenRocket's motor selector as custom motors. It comes with
+download as RASP .eng files, and go into OpenRocket's motor selector as custom motors; one chosen in
+a shared design goes with the design, for everyone in it (see **Motors** below). It comes with
 the Monthly, Individual and Group plans, not the OpenRocket plan.
 
 **Casing Design**, chosen at the top beside Motor Design (whose worksheets' tabs are at the bottom), follows Nakka's CASING.XLS (version 1.03,
@@ -478,13 +479,22 @@ docker run --rm -v openrocket-cloud_orcloud-data:/data -v "$PWD":/backup alpine 
   a restore offers **Undo this restore**. OpenRocket's automatic simulation re-runs are not listed.
 - **Motors** (dashboard): upload custom motor files (`.eng` RASP or `.rse` RockSim). They appear in
   OpenRocket's motor selector next to the built-in motors. Everyone a design is shared with gets
-  the custom motors of all its members, so collaborators always see the same motors. Reopen
-  OpenRocket to load motors added while it's open. Files are checked as OpenRocket reads them, so
+  the custom motors of all its members, so collaborators always see the same motors. A custom motor
+  the design uses also goes with the design: its file is kept in it (`att:motors/FILE`, beside decal
+  images; `worker/bridge/src/orcloud/bridge/DesignMotors.java`), so everyone who opens the design can
+  see and use the motor without a file of their own (one designed in the Motor Designer by someone
+  else, say), even after its owner removes it or leaves the design. Sessions already open get it
+  within seconds of someone choosing it, with no reload; a downloaded .ork carries it as a `motors/`
+  entry, which desktop OpenRocket ignores. The file goes with the motor: kept while the design uses
+  it, added and removed only by an edit (or as someone opens the design), and not listed in the
+  edit history (choosing the motor is). Reopen OpenRocket to load your own motors added while it's
+  open. Files are checked as OpenRocket reads them, so
   a file it would refuse (say, a manufacturer name with a space, or a curve with two thrusts at one
   time) is refused with the line and the reason; harmless formatting OpenRocket trips on (a byte
   order mark, comments after the values, indented comments, lines of spaces) is tidied. Files kept
   from before this check that OpenRocket can't read are marked in the list. When a design's motor
-  can't be found (its file was removed, or its owner left the design) or its file changed,
+  can't be found (a design from before motors went with it, whose file was removed or whose owner
+  left, until someone with the file opens it) or its file changed,
   OpenRocket's *Warnings while opening file* shows as the design opens, and *OK* opens it. A
   session without one of the design's motors leaves that motor, and the simulations using it, as
   they are for everyone else.

@@ -317,9 +317,16 @@ final class OrDoc {
 
 	/**
 	 * Document -> shared model (without simulation flight data). Decals used by the rocket
-	 * are added as attachments; {@code decalCache} avoids re-reading unchanged images.
+	 * are added as attachments; {@code decalCache} avoids re-reading unchanged images. So are the
+	 * custom motor files of its motors (see {@link DesignMotors#attach}: {@code shared} is the
+	 * design as this session last had it, {@code motorChange} whether they may change).
 	 */
 	static Model toModel(OpenRocketDocument doc, List<String> simIds, Map<DecalImage, String> decalCache) throws Exception {
+		return toModel(doc, simIds, decalCache, null, false);
+	}
+
+	static Model toModel(OpenRocketDocument doc, List<String> simIds, Map<DecalImage, String> decalCache, Model shared,
+			boolean motorChange) throws Exception {
 		Model m = Model.fromXml(Xml.parse(save(doc, false)), simIds);
 		Set<DecalImage> used = new TreeSet<>();
 		for (RocketComponent c : doc.getRocket()) {
@@ -355,6 +362,7 @@ final class OrDoc {
 				atts.put(PartMeshes.attachmentName(id), data);
 			}
 		}
+		DesignMotors.attach(m, shared, motorChange, atts);
 		int pos = 1000;
 		for (Map.Entry<String, String> e : atts.entrySet()) {
 			Model.Obj a = new Model.Obj(Model.ATT, Model.DOC, pos++);

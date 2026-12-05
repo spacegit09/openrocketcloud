@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { importOrk, exportOrk } from '../src/lib/ork.js';
+import { importOrk, exportOrk, designMotorFiles } from '../src/lib/ork.js';
 import { RemoteZip, centralEntries, readZip, zipDirectory } from '../src/lib/zip.js';
 import { importOrk as serverImport } from '../../server/src/orkfile.js';
 import { toJson } from '../../server/src/model.js';
@@ -23,6 +23,18 @@ test('examples import like the server, and survive export + import', async () =>
     const again = await importOrk(await exportOrk(browser));
     assert.equal(again.objs.size, browser.objs.size, e.name);
   }
+});
+
+test('the custom motor files kept in a design go with its .ork and back, and to OpenRocket', async () => {
+  const example = (await readZip(jarBytes)).find((e) => e.name === 'datafiles/examples/A simple model rocket.ork');
+  const m = await importOrk(example.data);
+  const eng = '; from the motor designer\nDM38-I300 38 330 P 0.290 0.720 DesignClub\n   0.02 100\n   1.08 0\n;\n';
+  m.objs.set('att:motors/5ca1ab1e-dm38.eng', { t: '#att', p: 'doc', o: 1000, k: ['data'], v: new Map([['@', ''], ['data', Buffer.from(eng).toString('base64')]]) });
+  m.objs.set('att:decals/x.png', { t: '#att', p: 'doc', o: 1001, k: ['data'], v: new Map([['@', ''], ['data', 'AAAA']]) });
+  assert.deepEqual(designMotorFiles(m), [{ name: '5ca1ab1e-dm38.eng', content: eng }]);
+  const zip = await exportOrk(m);
+  assert.ok((await readZip(zip)).some((e) => e.name === 'motors/5ca1ab1e-dm38.eng'));
+  assert.deepEqual(designMotorFiles(await importOrk(zip)), [{ name: '5ca1ab1e-dm38.eng', content: eng }]);
 });
 
 test('RemoteZip reads single entries with range requests', async () => {

@@ -2,15 +2,16 @@
 // runs the real OpenRocket (CheerpJ) on the design page, through the local stand-in for the
 // DesignRoom actor (hub.mjs), with custom motor files given as the room gives a design's.
 // Screenshots go to test/out/.
-//   node test/motors-e2e.mjs [case...]   (cases: missing uploaded changed unreadable corpus shared)
+//   node test/motors-e2e.mjs [case...]   (cases: missing uploaded changed unreadable designed corpus shared live)
 //
 // A design whose motor OpenRocket cannot find (a custom motor file removed, or unreadable) or whose
 // motor file changed makes OpenRocket ask about it ("Warnings while opening file") before it opens
 // the design. The page showed its loading screen over that question until OpenRocket was ready,
 // which it never was: the design never opened. The page now shows OpenRocket while it asks.
 // A session without a motor of the design must also leave that motor, and the simulations that
-// use it, as they are in the shared design.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+// use it, as they are in the shared design. A custom motor the design uses goes with it, so that
+// someone without its file gets it from the design: as they open it, or while it is open.
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
@@ -73,9 +74,13 @@ const cases = {
   designed: { design: await design({ motor: ['Custom', 'L1729', '0.083', '0.56', 'none'] }), motors: [{ name: designed.filename, content: designed.text }], asks: false },
   // Every file of the corpus at once, half of them unreadable, with a design using none: starts.
   corpus: { design: await design({ custom: false }), motors: everyFile, asks: false },
-  // Two people: a has the motor's file, b does not. b's session must not change the motor or the
-  // simulations using it in the shared design, nor keep flipping their status with a's.
+  // Two people: a has the motor's file, b does not. a's session keeps the file in the design as it
+  // opens it, and b's opens with the motor: no question. Neither session changes the motor or the
+  // simulations using it in the shared design, nor keeps flipping the file or their status.
   shared: { design: await design(), motors: (email) => (email === 'a@test.local' ? [motorFile('valid.eng')] : []), two: true },
+  // The same with b's session open first, without the motor (OpenRocket asks): it gets the motor as
+  // a's session keeps its file in the design, and finds it in the rocket without being reopened.
+  live: { design: await design(), motors: (email) => (email === 'a@test.local' ? [motorFile('valid.eng')] : []), two: true, bFirst: true },
 };
 const only = process.argv.slice(2);
 const run = Object.keys(cases).filter((k) => !only.length || only.includes(k));
@@ -134,7 +139,10 @@ async function open(id, user) {
   const page = await browser.newPage();
   await page.setViewport({ width: 1400, height: 900 });
   page.on('pageerror', (e) => log(`  page error (${id}, ${user}):`, e.message));
-  await page.goto(`http://localhost:${WEB}/design.html?id=${id}&hub=ws://localhost:${HUB}&user=${user}`);
+  page.lines = []; // the live share's log
+  page.on('console', (m) => m.text().includes('[liveshare]') && page.lines.push(m.text()));
+  // MOTORS_DEBUG=1: the live share's details too (in test/out/motors-CASE-USER.log for two people).
+  await page.goto(`http://localhost:${WEB}/design.html?id=${id}&hub=ws://localhost:${HUB}&user=${user}${process.env.MOTORS_DEBUG ? '&debug=1' : ''}`);
   return page;
 }
 // OpenRocket asks: the page must show it, and answering it (Enter: OK) must open the design.
@@ -168,6 +176,55 @@ function damage(c, seen, since = 0) {
   }
   return bad;
 }
+async function waitFor(ok, ms, message) {
+  for (const end = Date.now() + ms; !ok();) {
+    if (Date.now() > end) throw new Error(typeof message === 'function' ? message() : message);
+    await sleep(250);
+  }
+}
+
+// Two people, a with the motor's file and b without: see the cases.
+const FILE = 'att:motors/valid.eng';
+async function two(name, c, w) {
+  const kept = () => w.seen.some(({ ops }) => ops.some((op) => op.op === 'put' && op.id === FILE));
+  let pageB;
+  if (c.bFirst) {
+    pageB = await open(name, 'b@test.local');
+    if ((await settle(pageB)).text !== 'Waiting for you') throw new Error('b, without the motor file, was not asked');
+    await answer(pageB, `${name}-b`);
+    log(`${name}: b live without the motor`);
+    await sleep(3000);
+    await pageB.screenshot({ path: join(out, `motors-${name}-b-before.png`) });
+  }
+  const pageA = await open(name, 'a@test.local');
+  if ((await settle(pageA)).text === 'Waiting for you') throw new Error('a, who has the motor file, was asked');
+  await waitFor(kept, 30_000, 'a did not keep the motor file in the design');
+  log(`${name}: a kept the motor file in the design`);
+  if (c.bFirst) {
+    await waitFor(() => pageB.lines.some((l) => l.includes('In the rocket now: KN38-I310')), 60_000,
+      () => `b did not get the motor: ${pageB.lines.slice(-4).join(' | ')}`);
+    log(`${name}: b got the motor while open`);
+  } else {
+    pageB = await open(name, 'b@test.local');
+    if ((await settle(pageB)).text === 'Waiting for you') throw new Error('b, without the motor file, was asked: the design did not bring it');
+    if (!pageB.lines.some((l) => l.includes('Loaded 1 motor file(s) kept in the design'))) throw new Error('b did not read the file kept in the design');
+    log(`${name}: b opened with the motor`);
+  }
+  const since = Date.now();
+  log(`${name}: watching both for 25 s`);
+  await sleep(25_000); // the sessions' periodic snapshots (every 5 s)
+  await pageB.screenshot({ path: join(out, `motors-${name}-b-live.png`) });
+  for (const [who, page] of [['a', pageA], ['b', pageB]]) writeFileSync(join(out, `motors-${name}-${who}.log`), page.lines.join('\n'));
+  const problems = damage(c, w.seen, since - 30_000);
+  const again = w.seen.filter(({ at, ops }) => at >= since && ops.some((op) => op.id === FILE)).length;
+  if (again) problems.push(`the motor file was put or removed ${again} more time(s)`);
+  if (!w.seen.some(({ ops }) => ops.some((op) => op.id === c.design.mountId && String(op.v?.motormount ?? '').includes('KN38-I310')))
+    && !kept()) problems.push('the design lost the motor');
+  await pageB.close();
+  await pageA.close();
+  return problems;
+}
+
 const brief = (seen) => seen.flatMap(({ ops }) => ops.map((op) => `${op.op} ${String(op.id).slice(0, 8)}${op.v ? `[${Object.keys(op.v)}]` : ''}`));
 
 let failures = 0;
@@ -178,36 +235,29 @@ try {
     const w = await watch(name, c.design.model);
     const t0 = Date.now();
     try {
+      if (c.two) {
+        log(`${name}: two people`);
+        const problems = await two(name, c, w);
+        log(`${name}: ops seen: ${brief(w.seen).join(', ') || 'none'}`);
+        if (problems.length) throw new Error([...new Set(problems)].join('; '));
+        results.push(`PASS ${name}`);
+        continue;
+      }
       log(`${name}: opening`);
       const page = await open(name, 'a@test.local');
       const first = await settle(page);
       const asked = first.text === 'Waiting for you';
-      if (asked && (c.two || !c.asks)) {
+      if (asked && !c.asks) {
         await sleep(1500);
         await page.screenshot({ path: join(out, `motors-${name}-unexpected.png`) });
       }
-      if (c.two) {
-        if (asked) throw new Error('a, who has the motor file, was asked');
-      } else if (asked !== c.asks) {
-        throw new Error(asked ? 'OpenRocket asked something' : 'OpenRocket did not ask');
-      }
+      if (asked !== c.asks) throw new Error(asked ? 'OpenRocket asked something' : 'OpenRocket did not ask');
       if (asked) await answer(page, name);
       log(`${name}: ${asked ? 'asked, answered, ' : ''}live after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
       await sleep(2000);
       await page.screenshot({ path: join(out, `motors-${name}-live.png`) });
       let problems = [];
-      if (c.two) {
-        const pageB = await open(name, 'b@test.local');
-        const b = await settle(pageB);
-        if (b.text !== 'Waiting for you') throw new Error('b, without the motor file, was not asked');
-        await answer(pageB, `${name}-b`);
-        const bLive = Date.now();
-        log(`${name}: b asked, answered, live; watching both for 25 s`);
-        await sleep(25_000);
-        await pageB.screenshot({ path: join(out, `motors-${name}-b-live.png`) });
-        problems = damage(c, w.seen, bLive - 30_000);
-        await pageB.close();
-      } else if (c.keepsMotor) {
+      if (c.keepsMotor) {
         await sleep(15_000); // the session's periodic snapshots (every 5 s)
         problems = damage(c, w.seen);
       }

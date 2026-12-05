@@ -54,6 +54,19 @@ export async function exportOrk(model) {
   return createZip([['rocket.ork', xml], ...atts]);
 }
 
+/**
+ * The custom motor files kept in a design ([{ name, content }]): someone chose a motor from their own
+ * files, and it goes with the design so everyone who opens it has it (the bridge's DesignMotors).
+ * A downloaded .ork carries them too, as motors/FILE entries desktop OpenRocket ignores.
+ */
+export function designMotorFiles(model) {
+  const out = [];
+  for (const [name, data] of attachments(model)) {
+    if (/^motors\/[A-Za-z0-9._-]+\.(eng|rse)$/i.test(name)) out.push({ name: name.slice('motors/'.length), content: dec.decode(data) });
+  }
+  return out;
+}
+
 export function saveFile(bytes, filename) {
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
   const a = document.createElement('a');

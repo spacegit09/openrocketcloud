@@ -4,7 +4,7 @@
 // tables the engine (engine.js) flies with. The dashboard uses it to draw designs' previews.
 import { designMotors, prepareJava } from '../java.js';
 import { testHub, withRoom } from '../room-client.js';
-import { exportOrk } from '../lib/ork.js';
+import { designMotorFiles, exportOrk } from '../lib/ork.js';
 import { fromJson } from '../../../server/src/model.js';
 import { labRequest } from './lab-natives.js';
 import { CLASSPATH } from '../lib/jars.js';
@@ -55,12 +55,17 @@ async function ask(msg) {
   return reply;
 }
 
-/** Writes the design (.ork) and the custom motor files for OpenRocket: { path, motors }. */
+/**
+ * Writes the design (.ork) and the custom motor files for OpenRocket: { path, motors }. They are
+ * those of everyone the design is shared with, and those kept in the design (a file of the same
+ * name is the same file).
+ */
 async function writeDesign(model, motors) {
   const path = `/str/planner-${++files}.ork`;
-  window.cheerpOSAddStringFile(path, await exportOrk(fromJson(model)));
+  const design = fromJson(model);
+  window.cheerpOSAddStringFile(path, await exportOrk(design));
   const names = new Set();
-  for (const m of motors) {
+  for (const m of [...motors, ...designMotorFiles(design)]) {
     const name = String(m.name).replace(/[^A-Za-z0-9._-]/g, '_');
     if (!/\.(eng|rse)$/i.test(name) || typeof m.content !== 'string') continue;
     // CheerpJ's /str/ files cannot be in folders.

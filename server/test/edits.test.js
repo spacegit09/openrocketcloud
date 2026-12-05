@@ -45,6 +45,18 @@ test('simulation status/results updates are minor', () => {
   assert.equal(isMinorOp(m, { op: 'set', id: 'n1', v: { length: '<length>1</length>' } }), false);
 });
 
+test('a custom motor file kept in the design is not an edit of its own, but goes with an undo', () => {
+  const m = model();
+  const put = { op: 'put', id: 'att:motors/5ca1ab1e-dm38.eng', t: '#att', p: 'doc', o: 1000, k: ['data'], v: { '@': '', data: 'OyBh' } };
+  assert.equal(isMinorOp(m, put), true);
+  assert.deepEqual(describeOp(m, put), []);
+  const inverse = apply(m, [put, { op: 'set', id: 'n1', v: { length: '<length>0.14</length>' } }]);
+  assert.equal(isMinorOp(m, { op: 'del', id: put.id }), true);
+  revert(m, inverse, 'undo');
+  assert.equal(m.objs.has(put.id), false);
+  assert.equal(m.objs.get('n1').v.get('length'), '<length>0.1</length>');
+});
+
 test('restore reverts sets, deletes, moves and adds exactly', () => {
   const m = model();
   const original = toXml(m);

@@ -104,7 +104,7 @@ function targetName(model, id, op) {
   if (obj?.t === RAW) {
     return { 'doc:photostudio': 'Photo studio', 'doc:datatypes': 'Custom expressions', 'doc:docprefs': 'Document settings' }[id] ?? 'Design settings';
   }
-  if (obj?.t === ATT || op?.t === ATT) return id.startsWith('att:models/') ? '3D model' : 'Decal image';
+  if (obj?.t === ATT || op?.t === ATT) return id.startsWith('att:models/') ? '3D model' : isMotorFile(id) ? 'Motor file' : 'Decal image';
   const name = componentName(model, id) ?? (op?.v?.name ? op.v.name.replace(/<[^>]+>/g, '') : null);
   const t = obj?.t ?? op?.t;
   return name ? `${typeName(t)} “${name}”` : typeName(t);
@@ -112,8 +112,18 @@ function targetName(model, id, op) {
 
 const isSim = (model, id, op) => (model.objs.get(id)?.p ?? op?.p) === SIMS;
 
-/** True for edits that only carry simulation status/results (OpenRocket's automatic re-runs). */
+/**
+ * A custom motor's file kept in the design for everyone who opens it (the bridge's DesignMotors):
+ * OpenRocket adds and removes it with the motor, so it is not an edit of its own.
+ */
+const isMotorFile = (id) => String(id).startsWith('att:motors/');
+
+/**
+ * True for edits that only carry simulation status/results (OpenRocket's automatic re-runs), or
+ * the files of the design's custom motors.
+ */
 export function isMinorOp(model, op) {
+  if (isMotorFile(op.id)) return true;
   if (op.op !== 'set') return false;
   const keys = Object.keys(op.v ?? {});
   if (op.id === DOC || op.id === SIMS) return keys.every((k) => k === ATTRS);
@@ -122,6 +132,7 @@ export function isMinorOp(model, op) {
 
 /** Readable changes made by one (accepted) op, described against the model before it. */
 export function describeOp(model, op) {
+  if (isMotorFile(op.id)) return []; // comes with choosing the motor, which is listed
   const target = targetName(model, op.id, op);
   const out = [];
   switch (op.op) {
