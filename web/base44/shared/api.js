@@ -154,7 +154,7 @@ export async function designsApi({ db: raw, s, me }, body) {
       for (const m of lists.flat()) {
         if (!r.people.includes(m.owner)) continue;
         const f = await readMotor(s, m);
-        out.push({ name: motorFileName(f), content: f.content });
+        out.push({ name: motorFileName(f), content: f.content, ...(f.replaces.length ? { replaces: f.replaces } : {}) });
       }
       return out;
     }
@@ -172,6 +172,9 @@ export async function designsApi({ db: raw, s, me }, body) {
       return fail(400, 'Unknown action.');
   }
 }
+
+/** How many earlier versions of a motor its newest one names (motorsApi 'add', replaces). */
+const MAX_REPLACED = 50;
 
 /** A custom motor file's name in OpenRocket's file system: unique per record. */
 export const motorFileName = (m) => `${String(m.id).slice(0, 8)}-${String(m.filename).replace(/[^A-Za-z0-9._-]/g, '_')}`;
@@ -191,7 +194,17 @@ export async function motorsApi({ db: raw, s, me }, body) {
       if (!/\.(eng|rse)$/i.test(filename)) fail(400, 'Only .eng and .rse motor files can be added.');
       if (!content || content.length > MAX_MOTOR_CHARS) fail(400, 'The motor file is empty or too large.');
       const summary = typeof body.summary === 'string' ? body.summary.slice(0, 200_000) : '[]';
-      const r = await db.Motor.create(await motorFields(s, me.email, { filename, content, summary }));
+      // A new version of one of their motors (the motor designer's "Use in OpenRocket"): designs
+      // that use an earlier version switch to this one.
+      let replaces = [];
+      if (body.replaces) {
+        const was = await db.Motor.get(String(body.replaces)).catch(() => null);
+        if (was?.owner === key) {
+          const f = await readMotor(s, was);
+          replaces = [...new Set([motorFileName(f), ...f.replaces])].slice(0, MAX_REPLACED);
+        }
+      }
+      const r = await db.Motor.create(await motorFields(s, me.email, { filename, content, summary, replaces }));
       return readMotor(s, r);
     }
     case 'delete': {

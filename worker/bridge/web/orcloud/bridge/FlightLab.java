@@ -3,7 +3,11 @@ package orcloud.bridge;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.nio.file.Files;
@@ -88,6 +92,23 @@ public final class FlightLab {
 		started = true;
 	}
 
+	@SuppressWarnings("unchecked")
+	private static Map<String, List<String>> replacements(Object replaces) {
+		Map<String, List<String>> out = new LinkedHashMap<>();
+		if (replaces instanceof Map) {
+			for (Map.Entry<String, Object> e : ((Map<String, Object>) replaces).entrySet()) {
+				if (e.getValue() instanceof List) {
+					List<String> earlier = new ArrayList<>();
+					for (Object o : (List<Object>) e.getValue()) {
+						earlier.add(String.valueOf(o).replaceAll("[^A-Za-z0-9._-]", "_"));
+					}
+					out.put(e.getKey().replaceAll("[^A-Za-z0-9._-]", "_"), earlier);
+				}
+			}
+		}
+		return out;
+	}
+
 	private static OpenRocketDocument load(String path) throws Exception {
 		if (!path.equals(loadedPath)) {
 			loaded = new GeneralRocketLoader(new File(path)).load();
@@ -96,12 +117,22 @@ public final class FlightLab {
 		return loaded;
 	}
 
-	/** The design's simulations: [{ name, configuration }], or { error }. */
-	public static String simulations(String path, String motors) {
+	/**
+	 * The design's simulations: [{ name, configuration }], or { error }. {@code replaces}: the new
+	 * versions of motors among the custom motor files ({ FILE: [earlier versions' files] }); the
+	 * design flies with them, as it would once opened by someone who can edit it (DesignMotors).
+	 */
+	public static String simulations(String path, String motors, Object replaces) {
 		try {
 			start(motors);
 			loadedPath = null;
 			OpenRocketDocument doc = load(path);
+			DesignMotors.setReplacements(replacements(replaces));
+			try {
+				DesignMotors.switchUpdated(doc, false);
+			} catch (RuntimeException e) {
+				Log.warn("Could not switch to the new versions of the design's motors: " + e);
+			}
 			StringBuilder sb = new StringBuilder("[");
 			for (int i = 0; i < doc.getSimulations().size(); i++) {
 				Simulation s = doc.getSimulations().get(i);

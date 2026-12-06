@@ -101,6 +101,8 @@ final class Bridge implements Link.Handler {
 	private boolean dirtyAll;
 	/** Whether the next snapshot may add or remove the design's motor files (DesignMotors.attach). */
 	private boolean motorsMayChange;
+	/** Whether this person may only view the design (the room's welcome): they change nothing in it. */
+	private volatile boolean viewer;
 	private final Set<String> dirtyIds = new HashSet<>();
 
 	private final IdentityHashMap<Simulation, String> simIds = new IdentityHashMap<>();
@@ -192,6 +194,7 @@ final class Bridge implements Link.Handler {
 			Path p = workDir.resolve((safe.isEmpty() ? "Rocket" : safe) + ".ork");
 			OrDoc.adoptPartMeshes(m); // before OpenRocket opens the file, so the first snapshot keeps them
 			OrDoc.writeOrk(m, p);
+			viewer = "viewer".equals(msg.get("role"));
 			writeMotors(msg.get("motors"));
 			DesignMotors.writeForStart(m); // the custom motor files kept in the design, beside them
 			fileModel = m.copy();
@@ -221,14 +224,23 @@ final class Bridge implements Link.Handler {
 				return;
 			}
 			int n = 0;
+			Map<String, List<String>> replaces = new LinkedHashMap<>();
 			for (Object o : (List<Object>) list) {
 				Map<String, Object> m = (Map<String, Object>) o;
 				String name = String.valueOf(m.get("name")).replaceAll("[^A-Za-z0-9._-]", "_");
 				if (name.matches("(?i).*\\.(eng|rse)") && m.get("content") instanceof String) {
 					Files.writeString(dir.resolve(name), OrDoc.tidyMotorFile(name, (String) m.get("content")), StandardCharsets.UTF_8);
 					n++;
+					if (m.get("replaces") instanceof List) {
+						List<String> earlier = new ArrayList<>();
+						for (Object r : (List<Object>) m.get("replaces")) {
+							earlier.add(String.valueOf(r).replaceAll("[^A-Za-z0-9._-]", "_"));
+						}
+						replaces.put(name, earlier);
+					}
 				}
 			}
+			DesignMotors.setReplacements(replaces); // a new version of a motor the design uses replaces it as it opens
 			if (n > 0) {
 				Log.info("Loaded " + n + " custom motor file(s)");
 			}
@@ -399,6 +411,13 @@ final class Bridge implements Link.Handler {
 
 		scanUndoHistory();
 		rebuild();         // catch up with edits made while OpenRocket was starting
+		if (!viewer) {
+			try {
+				DesignMotors.switchUpdated(doc, true); // new versions of its custom motors, shared as an edit
+			} catch (RuntimeException e) {
+				Log.warn("Could not switch to the new versions of the design's motors: " + e);
+			}
+		}
 		motorsMayChange = true; // and the files of its custom motors, if the design lacks them
 		snapshotAndSend(); // simulations/decals as OpenRocket loaded them
 		markSavedIfSynced();

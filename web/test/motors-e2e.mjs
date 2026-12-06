@@ -2,7 +2,8 @@
 // runs the real OpenRocket (CheerpJ) on the design page, through the local stand-in for the
 // DesignRoom actor (hub.mjs), with custom motor files given as the room gives a design's.
 // Screenshots go to test/out/.
-//   node test/motors-e2e.mjs [case...]   (cases: missing uploaded changed unreadable designed corpus shared live)
+//   node test/motors-e2e.mjs [case...]   (cases: missing uploaded changed unreadable designed corpus shared live
+//                                         updated updatedViewer)
 //
 // A design whose motor OpenRocket cannot find (a custom motor file removed, or unreadable) or whose
 // motor file changed makes OpenRocket ask about it ("Warnings while opening file") before it opens
@@ -10,7 +11,9 @@
 // which it never was: the design never opened. The page now shows OpenRocket while it asks.
 // A session without a motor of the design must also leave that motor, and the simulations that
 // use it, as they are in the shared design. A custom motor the design uses goes with it, so that
-// someone without its file gets it from the design: as they open it, or while it is open.
+// someone without its file gets it from the design: as they open it, or while it is open. A new
+// version of a custom motor (the motor designer's "Use in OpenRocket") replaces the old one in the
+// design the next time someone who can edit it opens it.
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +23,7 @@ import WebSocket from 'ws';
 import { startHub } from './hub.mjs';
 import { importOrk } from '../src/lib/ork.js';
 import { readZip } from '../src/lib/zip.js';
-import { toJson } from '../../server/src/model.js';
+import { ATT, ATTRS, DOC, toJson } from '../../server/src/model.js';
 import { engFile } from '../src/motor/srm.js';
 
 const HUB = 8790;
@@ -61,6 +64,18 @@ const everyFile = readdirSync(corpus).filter((f) => /\.(eng|rse)$/.test(f)).map(
 const designed = engFile(JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'jsrm-srm2023-example.json'), 'utf8')),
   { name: '', diameter: 83, length: 560, delays: 'P', hardwareMass: 1.9, manufacturer: 'Custom' });
 
+// A new version of KN38-I310 from its owner, with another curve and designation: its file names the
+// old version's, which the design keeps (as a session keeps a custom motor the design uses).
+const OLD = 'aaaaaaaa-kn38.eng';
+const NEW = 'bbbbbbbb-kn38.eng';
+const kn38 = readFileSync(join(corpus, 'valid.eng'), 'utf8');
+const newVersion = { name: NEW, content: kn38.replace('KN38-I310', 'KN38-I320').replace('0.6 400', '0.6 440'), replaces: [OLD] };
+async function withOldVersion() {
+  const d = await design();
+  d.model.objs.set(`att:motors/${OLD}`, { t: ATT, p: DOC, o: 9000, k: ['data'], v: new Map([[ATTRS, ''], ['data', Buffer.from(kn38).toString('base64')]]) });
+  return d;
+}
+
 const cases = {
   // The motor's file is not in the design: OpenRocket asks, then opens the design without it.
   missing: { design: await design(), motors: [], asks: true, keepsMotor: true },
@@ -81,11 +96,16 @@ const cases = {
   // The same with b's session open first, without the motor (OpenRocket asks): it gets the motor as
   // a's session keeps its file in the design, and finds it in the rocket without being reopened.
   live: { design: await design(), motors: (email) => (email === 'a@test.local' ? [motorFile('valid.eng')] : []), two: true, bFirst: true },
+  // The design uses an old version of a motor: opened by someone who can edit it, it switches to the
+  // new version (and keeps its file in place of the old one's), no question asked.
+  updated: { design: await withOldVersion(), motors: [newVersion], asks: false, updated: true },
+  // Opened by someone who can only view it: it stays as it is.
+  updatedViewer: { design: await withOldVersion(), motors: [newVersion], asks: false, updated: 'viewer', user: 'b@test.local' },
 };
 const only = process.argv.slice(2);
 const run = Object.keys(cases).filter((k) => !only.length || only.includes(k));
 
-const designs = new Map(Object.keys(cases).map((id) => [id, { name: `Motors ${id}`, owner: 'a@test.local', members: { 'b@test.local': 'editor' } }]));
+const designs = new Map(Object.keys(cases).map((id) => [id, { name: `Motors ${id}`, owner: 'a@test.local', members: { 'b@test.local': cases[id].updated === 'viewer' ? 'viewer' : 'editor' } }]));
 const hub = startHub({
   port: HUB,
   designs,
@@ -225,6 +245,28 @@ async function two(name, c, w) {
   return problems;
 }
 
+// The design with an old version of a motor (see the cases): switched to the new one, or not by a viewer.
+async function updated(c, w, page) {
+  const switched = (ops) => ops.some((op) => op.op === 'set' && op.id === c.design.mountId && String(op.v?.motormount ?? '').includes('KN38-I320'));
+  const all = () => w.seen.flatMap(({ ops }) => ops);
+  const problems = [];
+  if (c.updated === 'viewer') {
+    await sleep(15_000); // the session's periodic snapshots (every 5 s)
+    if (page.lines.some((l) => l.includes('Motor updated'))) problems.push('a viewer\'s session switched the motor');
+    if (w.seen.length) problems.push(`a viewer's session changed the design: ${brief(w.seen).join(', ')}`);
+    return problems;
+  }
+  await waitFor(() => switched(all()), 30_000, () => `not switched to the new version: ${page.lines.slice(-4).join(' | ')}`);
+  await sleep(15_000); // the session's periodic snapshots (every 5 s)
+  if (!page.lines.some((l) => l.includes('Motor updated to its new version: KN38-I310 -> KN38-I320'))) problems.push('the switch was not logged');
+  const files = all().filter((op) => op.id === `att:motors/${NEW}` || op.id === `att:motors/${OLD}`);
+  if (!files.some((op) => op.op === 'put' && op.id === `att:motors/${NEW}`)) problems.push('the new version\'s file is not kept in the design');
+  if (!files.some((op) => op.op === 'del' && op.id === `att:motors/${OLD}`)) problems.push('the old version\'s file stays in the design');
+  if (files.length !== 2) problems.push(`the motor files changed ${files.length} times`);
+  if (all().some((op) => op.op === 'set' && op.id === c.design.mountId && String(op.v?.motormount ?? '').includes('KN38-I310'))) problems.push('switched back');
+  return problems;
+}
+
 const brief = (seen) => seen.flatMap(({ ops }) => ops.map((op) => `${op.op} ${String(op.id).slice(0, 8)}${op.v ? `[${Object.keys(op.v)}]` : ''}`));
 
 let failures = 0;
@@ -244,7 +286,7 @@ try {
         continue;
       }
       log(`${name}: opening`);
-      const page = await open(name, 'a@test.local');
+      const page = await open(name, c.user ?? 'a@test.local');
       const first = await settle(page);
       const asked = first.text === 'Waiting for you';
       if (asked && !c.asks) {
@@ -257,6 +299,7 @@ try {
       await sleep(2000);
       await page.screenshot({ path: join(out, `motors-${name}-live.png`) });
       let problems = [];
+      if (c.updated) problems = await updated(c, w, page);
       if (c.keepsMotor) {
         await sleep(15_000); // the session's periodic snapshots (every 5 s)
         problems = damage(c, w.seen);

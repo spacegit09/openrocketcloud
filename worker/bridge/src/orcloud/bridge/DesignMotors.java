@@ -9,6 +9,8 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -22,7 +24,9 @@ import info.openrocket.core.database.motor.ThrustCurveMotorSetDatabase;
 import info.openrocket.core.document.OpenRocketDocument;
 import info.openrocket.core.file.motor.GeneralMotorLoader;
 import info.openrocket.core.motor.Motor;
+import info.openrocket.core.motor.MotorConfiguration;
 import info.openrocket.core.motor.ThrustCurveMotor;
+import info.openrocket.core.rocketcomponent.ComponentChangeEvent;
 import info.openrocket.core.rocketcomponent.FlightConfigurationId;
 import info.openrocket.core.rocketcomponent.MotorMount;
 import info.openrocket.core.rocketcomponent.Rocket;
@@ -46,7 +50,11 @@ import info.openrocket.core.startup.Application;
  * {@code <digest>} of each {@code <motor>}). A session adds the files of motors the design names,
  * and removes those of motors it no longer names, only with a change of its own or as it opens the
  * design: its periodic snapshots keep the design's motor files as they are, so that a session of
- * before (which keeps no motor files) and one of now never undo each other every few seconds.
+ * before (which keeps no motor files) and one of now never undo each other every few seconds. *
+ * A motor's owner can make a new version of it (the motor designer's "Use in OpenRocket"): its new
+ * file names the files of the versions it replaces. A session that may edit the design switches
+ * the rocket to the new version as it opens ({@link #switchUpdated}), and shares that as an edit of
+ * its own; the design then keeps the new file in place of the old one.
  */
 final class DesignMotors {
 	static final String FOLDER = "motors/";
@@ -62,6 +70,8 @@ final class DesignMotors {
 
 	private static final Map<String, Kept> files = new HashMap<>(); // by file name
 	private static boolean scanned;
+	/** The newest version of a motor file, by the file name of an earlier version. */
+	private static final Map<String, String> newer = new LinkedHashMap<>();
 
 	private DesignMotors() {
 	}
@@ -107,6 +117,177 @@ final class DesignMotors {
 		}
 		if (n > 0) {
 			Log.info("Loaded " + n + " motor file(s) kept in the design");
+		}
+	}
+
+	/**
+	 * The new versions among the shared motor files (file name -> the file names of the versions it
+	 * replaces, newest first). A version that is itself replaced leaves its files to the newest.
+	 */
+	static synchronized void setReplacements(Map<String, List<String>> replaces) {
+		newer.clear();
+		Set<String> replaced = new HashSet<>();
+		for (List<String> earlier : replaces.values()) {
+			replaced.addAll(earlier);
+		}
+		for (Map.Entry<String, List<String>> e : replaces.entrySet()) {
+			if (!replaced.contains(e.getKey())) {
+				for (String earlier : e.getValue()) {
+					if (!earlier.equals(e.getKey())) {
+						newer.putIfAbsent(earlier, e.getKey());
+					}
+				}
+			}
+		}
+	}
+
+	/**
+	 * Right after OpenRocket opened the design: the motors of earlier versions of a motor file
+	 * replaced in the rocket by their newest version, with their delays and ignition as they were;
+	 * {@code undoable}: as an undoable step of OpenRocket's. Fires a change on each motor mount
+	 * changed. Returns what was switched ("OLD -> NEW", by designation), or nothing.
+	 */
+	static synchronized List<String> switchUpdated(OpenRocketDocument doc, boolean undoable) {
+		if (newer.isEmpty()) {
+			return Collections.emptyList();
+		}
+		Map<String, ThrustCurveMotor> to = new HashMap<>(); // a motor's digest -> its new version
+		Path dir = OrDoc.motorDir();
+		for (Map.Entry<String, String> e : newer.entrySet()) {
+			Path old = dir.resolve(e.getKey());
+			Path now = dir.resolve(e.getValue());
+			if (!Files.exists(old) || !Files.exists(now)) {
+				continue; // the design has no motor of the earlier version (or the new one is gone)
+			}
+			try {
+				byte[] wasBytes = Files.readAllBytes(old);
+				byte[] isBytes = Files.readAllBytes(now);
+				List<ThrustCurveMotor> was = read(e.getKey(), wasBytes);
+				List<ThrustCurveMotor> is = read(e.getValue(), isBytes);
+				// Known from here on, so the next snapshot keeps the new file in the design, and drops the old one.
+				remember(e.getKey(), wasBytes, was);
+				remember(e.getValue(), isBytes, is);
+				for (ThrustCurveMotor m : was) {
+					ThrustCurveMotor n = newVersion(m, was, is);
+					if (n != null && !n.getDigest().equals(m.getDigest())) {
+						to.putIfAbsent(m.getDigest(), n);
+					}
+				}
+			} catch (Exception ex) {
+				Log.warn("Could not compare the motor file " + e.getKey() + " with its new version " + e.getValue() + ": " + ex);
+			}
+		}
+		if (to.isEmpty() || !usesAny(doc, to.keySet())) {
+			return Collections.emptyList();
+		}
+		inDatabase(to);
+		if (undoable) {
+			doc.addUndoPosition("Update motor");
+		}
+		Set<String> switched = new TreeSet<>();
+		for (RocketComponent c : doc.getRocket()) {
+			if (!(c instanceof MotorMount) || !((MotorMount) c).isMotorMount()) {
+				continue;
+			}
+			boolean changed = false;
+			for (MotorConfiguration mc : configsOf((MotorMount) c)) {
+				Motor m = mc.getMotor();
+				ThrustCurveMotor n = m instanceof ThrustCurveMotor ? to.get(((ThrustCurveMotor) m).getDigest()) : null;
+				if (n != null) {
+					mc.setMotor(n); // the delay and ignition stay
+					changed = true;
+					switched.add(m.getDesignation() + " -> " + n.getDesignation());
+				}
+			}
+			if (changed) {
+				c.fireComponentChangeEvent(ComponentChangeEvent.MOTOR_CHANGE);
+			}
+		}
+		for (String s : switched) {
+			Log.info("Motor updated to its new version: " + s);
+		}
+		return new ArrayList<>(switched);
+	}
+
+	/** The newest version of a motor file this session knows of, or null. */
+	static synchronized String newestOf(String name) {
+		return newer.get(name);
+	}
+
+	private static void remember(String name, byte[] bytes, List<ThrustCurveMotor> motors) {
+		Kept k = files.computeIfAbsent(name, x -> new Kept());
+		if (k.data == null) {
+			k.data = Base64.getEncoder().encodeToString(bytes);
+		}
+		if (k.digests == null) {
+			k.digests = digestsOf(motors);
+		}
+	}
+
+	/** The new version of motor {@code m} of an earlier file: the only one, or the one of the same designation. */
+	private static ThrustCurveMotor newVersion(ThrustCurveMotor m, List<ThrustCurveMotor> was, List<ThrustCurveMotor> is) {
+		if (was.size() == 1 && is.size() == 1) {
+			return is.get(0);
+		}
+		ThrustCurveMotor found = null;
+		for (ThrustCurveMotor n : is) {
+			if (n.getDesignation().equalsIgnoreCase(m.getDesignation())) {
+				if (found != null) {
+					return null; // more than one: no telling which
+				}
+				found = n;
+			}
+		}
+		return found;
+	}
+
+	/** A mount's motor configurations, each once (the default too). */
+	private static List<MotorConfiguration> configsOf(MotorMount mount) {
+		Set<MotorConfiguration> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+		List<MotorConfiguration> out = new ArrayList<>();
+		MotorConfiguration d = mount.getDefaultMotorConfig();
+		if (d != null && seen.add(d)) {
+			out.add(d);
+		}
+		for (java.util.Iterator<MotorConfiguration> it = mount.getMotorIterator(); it.hasNext();) {
+			MotorConfiguration mc = it.next();
+			if (mc != null && seen.add(mc)) {
+				out.add(mc);
+			}
+		}
+		return out;
+	}
+
+	private static boolean usesAny(OpenRocketDocument doc, Set<String> digests) {
+		for (RocketComponent c : doc.getRocket()) {
+			if (c instanceof MotorMount && ((MotorMount) c).isMotorMount()) {
+				for (MotorConfiguration mc : configsOf((MotorMount) c)) {
+					if (mc.getMotor() instanceof ThrustCurveMotor && digests.contains(((ThrustCurveMotor) mc.getMotor()).getDigest())) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	/** The new versions as OpenRocket's motor database has them (it read their files as it started; added if not). */
+	private static void inDatabase(Map<String, ThrustCurveMotor> to) {
+		ThrustCurveMotorSetDatabase db = Application.getThrustCurveMotorSetDatabase();
+		Map<String, ThrustCurveMotor> have = new HashMap<>();
+		for (ThrustCurveMotorSet set : db.getMotorSets()) {
+			for (ThrustCurveMotor x : set.getMotors()) {
+				have.putIfAbsent(x.getDigest(), x);
+			}
+		}
+		for (Map.Entry<String, ThrustCurveMotor> e : to.entrySet()) {
+			ThrustCurveMotor n = have.get(e.getValue().getDigest());
+			if (n == null) {
+				db.addMotor(e.getValue());
+				have.put(e.getValue().getDigest(), e.getValue());
+			} else {
+				e.setValue(n);
+			}
 		}
 	}
 

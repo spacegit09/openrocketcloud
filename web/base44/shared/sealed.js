@@ -128,16 +128,21 @@ export function roleIn(d, email) {
   return d.members.find((m) => String(m.email).toLowerCase() === e)?.role ?? null;
 }
 
-/** A Motor record as the site sees it: { id, filename, content, summary, created_date }. */
+/**
+ * A Motor record as the site sees it: { id, filename, content, summary, replaces, created_date }.
+ * replaces: the file names (api.js motorFileName) of the earlier versions of the same motor, newest
+ * first; designs that use one switch to this one (see the bridge's DesignMotors).
+ */
 export async function readMotor(s, r) {
   const p = await s.open(r.sealed);
-  return { id: r.id, filename: p.filename, content: p.content, summary: p.summary ?? '[]', created_date: r.created_date };
+  const replaces = Array.isArray(p.replaces) ? p.replaces.map(String) : [];
+  return { id: r.id, filename: p.filename, content: p.content, summary: p.summary ?? '[]', replaces, created_date: r.created_date };
 }
 
 export async function motorFields(s, ownerEmail, m) {
   return {
     owner: await s.lookupKey(ownerEmail),
-    sealed: await s.seal({ filename: m.filename, content: m.content, summary: m.summary ?? '[]' }),
+    sealed: await s.seal({ filename: m.filename, content: m.content, summary: m.summary ?? '[]', ...(m.replaces?.length ? { replaces: m.replaces } : {}) }),
   };
 }
 

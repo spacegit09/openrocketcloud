@@ -6,7 +6,7 @@ import java.util.Map;
  * The launch planner's OpenRocket as a program (cheerpjRunMain), the way the design page runs
  * OpenRocket: it answers the page's requests one at a time ({@link FlightLab}). Requests and
  * replies are JSON, through the natives in web/src/flight/lab-natives.js: { id, op: "simulations",
- * path, motors }, { id, op: "tables", path, index } and { id, op: "preview", path, motors } (a
+ * path, motors, replaces }, { id, op: "tables", path, index } and { id, op: "preview", path, motors } (a
  * design's preview, for the dashboard). (CheerpJ's library mode, calling Java from the page
  * directly, failed at random while OpenRocket started.)
  */
@@ -34,7 +34,7 @@ public final class FlightMain {
 				String path = String.valueOf(req.get("path"));
 				switch (String.valueOf(req.get("op"))) {
 				case "simulations":
-					out = FlightLab.simulations(path, (String) req.get("motors"));
+					out = FlightLab.simulations(path, (String) req.get("motors"), req.get("replaces"));
 					break;
 				case "tables":
 					out = FlightLab.tables(path, ((Number) req.get("index")).intValue());

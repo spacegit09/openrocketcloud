@@ -1728,7 +1728,7 @@ async function useInOpenRocket() {
     const { motors, text } = readMotorFile(f.filename, Object.assign(bytes, { toString: () => f.text }));
     if (!(await motorName())) return; // asked first: nothing is added if they cancel
     const before = record?.motor_id ?? null;
-    const added = await api('motors', { action: 'add', filename: f.filename, content: text, summary: JSON.stringify(motors) });
+    const added = await api('motors', { action: 'add', filename: f.filename, content: text, summary: JSON.stringify(motors), ...(before ? { replaces: before } : {}) });
     try {
       if (!(await save({ motorId: added.id, quiet: true }))) throw new Error('The motor could not be saved.');
     } catch (e) {
@@ -1749,7 +1749,7 @@ async function addedDialog(m) {
   const list = h('div', { class: 'list' }, h('div', { class: 'item sub' }, 'Loading your designs…'));
   const done = h('button', { type: 'button' }, 'Done');
   const { close } = modal('Added to OpenRocket', [
-    h('p', {}, `${m.designation} (${m.manufacturer}) is now one of your custom motors. In a design, open Motors & Configuration, then Select a rocket motor: it is listed with the other motors, under ${m.manufacturer}. A design already open needs its page reloaded to see it. Once you choose it in a shared design, it goes with the design: everyone in it can see and use it, even without this motor design.`),
+    h('p', {}, `${m.designation} (${m.manufacturer}) is now one of your custom motors. In a design, open Motors & Configuration, then Select a rocket motor: it is listed with the other motors, under ${m.manufacturer}. A design already open needs its page reloaded to see it. Once you choose it in a shared design, it goes with the design: everyone in it can see and use it, even without this motor design. Designs that used an earlier version of it switch to this one the next time they are opened.`),
     h('p', { class: 'hint' }, 'Open a design to use it now:'),
     list,
   ], [done]);

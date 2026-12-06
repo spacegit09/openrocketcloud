@@ -56,23 +56,26 @@ async function ask(msg) {
 }
 
 /**
- * Writes the design (.ork) and the custom motor files for OpenRocket: { path, motors }. They are
- * those of everyone the design is shared with, and those kept in the design (a file of the same
- * name is the same file).
+ * Writes the design (.ork) and the custom motor files for OpenRocket: { path, motors, replaces }.
+ * They are those of everyone the design is shared with, and those kept in the design (a file of the
+ * same name is the same file). replaces: { FILE: [earlier versions' files] } of the shared files
+ * that are new versions of a motor; the design flies with the new version (see DesignMotors).
  */
 async function writeDesign(model, motors) {
   const path = `/str/planner-${++files}.ork`;
   const design = fromJson(model);
   window.cheerpOSAddStringFile(path, await exportOrk(design));
   const names = new Set();
+  const replaces = {};
   for (const m of [...motors, ...designMotorFiles(design)]) {
     const name = String(m.name).replace(/[^A-Za-z0-9._-]/g, '_');
     if (!/\.(eng|rse)$/i.test(name) || typeof m.content !== 'string') continue;
     // CheerpJ's /str/ files cannot be in folders.
     window.cheerpOSAddStringFile(`/str/planner-motor-${name}`, new TextEncoder().encode(m.content));
     names.add(name);
+    if (Array.isArray(m.replaces) && m.replaces.length) replaces[name] = m.replaces.map(String);
   }
-  return { path, motors: [...names].join('|') };
+  return { path, motors: [...names].join('|'), replaces };
 }
 
 /**
@@ -94,10 +97,10 @@ export async function drawInOpenRocket({ model, motors }) {
  */
 export async function openInOpenRocket(designId, { model, motors }) {
   await startOpenRocket(designId);
-  const { path, motors: names } = await writeDesign(model, motors);
+  const { path, motors: names, replaces } = await writeDesign(model, motors);
   let simulations;
   try {
-    simulations = await ask({ op: 'simulations', path, motors: names });
+    simulations = await ask({ op: 'simulations', path, motors: names, replaces });
   } catch (e) {
     throw new Error(`OpenRocket could not read the design: ${e.message}`);
   }

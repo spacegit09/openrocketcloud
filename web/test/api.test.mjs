@@ -204,6 +204,26 @@ test('a design\'s custom motors: everyone it is shared with gets everyone\'s, ot
   await assert.rejects(sora.designs({ action: 'motors', id: d.id }), refused(404));
 });
 
+test('a new version of a motor names the files of the versions it replaces; only its owner\'s', async () => {
+  const { mina, joon } = setup();
+  const d = await mina.designs({ action: 'create', name: 'Versions' });
+  await mina.designs({ action: 'share', id: d.id, members: [{ email: 'joon@example.com', role: 'editor' }] });
+  const file = (m) => `${m.id.slice(0, 8)}-dm.eng`;
+  const v1 = await mina.motors({ action: 'add', filename: 'dm.eng', content: 'DM1 29 124 0 0.05 0.1 Club\n0.1 50\n', summary: '[]' });
+  assert.deepEqual(v1.replaces, []);
+  const v2 = await mina.motors({ action: 'add', filename: 'dm.eng', content: 'DM1 29 124 0 0.05 0.1 Club\n0.1 60\n', summary: '[]', replaces: v1.id });
+  await mina.motors({ action: 'delete', id: v1.id });
+  const v3 = await mina.motors({ action: 'add', filename: 'dm.eng', content: 'DM1 29 124 0 0.05 0.1 Club\n0.1 70\n', summary: '[]', replaces: v2.id });
+  await mina.motors({ action: 'delete', id: v2.id });
+  assert.deepEqual(v3.replaces, [file(v2), file(v1)], 'newest first, all of them');
+  const files = await joon.designs({ action: 'motors', id: d.id });
+  assert.deepEqual(files.map((f) => [f.name, f.replaces]), [[file(v3), [file(v2), file(v1)]]]);
+  // Someone else's motor is not theirs to replace.
+  const j = await joon.motors({ action: 'add', filename: 'j.eng', content: 'J9 29 124 0 0.05 0.1 Joon\n0.1 50\n', summary: '[]', replaces: v3.id });
+  assert.deepEqual(j.replaces, []);
+  assert.deepEqual((await joon.designs({ action: 'motors', id: d.id })).find((f) => f.name === `${j.id.slice(0, 8)}-j.eng`).replaces, undefined);
+});
+
 test('a design\'s drawing: kept sealed; a viewer may only fill in a missing one; bad ones refused', async () => {
   const { db, mina, joon } = setup();
   const d = await mina.designs({ action: 'create', name: 'Drawn' });

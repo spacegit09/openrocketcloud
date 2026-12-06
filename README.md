@@ -198,7 +198,8 @@ dark mode). Grains are SRM's hollow cylinder (BATES) and
 METEOR's other shapes (C-slot, end burner, finocyl, moon burner, rod and tube, star), whose geometry
 is JSRM's, not SRM's. Motors are saved sealed (`MotorDesign` records, `motorDesigns` function),
 download as RASP .eng files, and go into OpenRocket's motor selector as custom motors; one chosen in
-a shared design goes with the design, for everyone in it (see **Motors** below). It comes with
+a shared design goes with the design, for everyone in it, and a new version of it replaces the old
+one in the designs that use it (see **Motors** below). It comes with
 the Monthly, Individual and Group plans, not the OpenRocket plan.
 
 **Casing Design**, chosen at the top beside Motor Design (whose worksheets' tabs are at the bottom), follows Nakka's CASING.XLS (version 1.03,
@@ -487,7 +488,13 @@ docker run --rm -v openrocket-cloud_orcloud-data:/data -v "$PWD":/backup alpine 
   within seconds of someone choosing it, with no reload; a downloaded .ork carries it as a `motors/`
   entry, which desktop OpenRocket ignores. The file goes with the motor: kept while the design uses
   it, added and removed only by an edit (or as someone opens the design), and not listed in the
-  edit history (choosing the motor is). Reopen OpenRocket to load your own motors added while it's
+  edit history (choosing the motor is). A new version of a motor (the Motor Designer's **Use in
+  OpenRocket** again, after a change) replaces the old one in every design that uses it: the new
+  file names the files of the versions it replaces (`replaces` of the `Motor` record), and the next
+  session that can edit the design switches its rocket to the new curve as it opens, with the delays
+  as they were, and shares that as an edit of its own (undoable in OpenRocket, the old file dropped
+  from the design). Sessions of people who can only view the design leave it as it is; the launch
+  planner flies the new version either way. Reopen OpenRocket to load your own motors added while it's
   open. Files are checked as OpenRocket reads them, so
   a file it would refuse (say, a manufacturer name with a space, or a curve with two thrusts at one
   time) is refused with the line and the reason; harmless formatting OpenRocket trips on (a byte

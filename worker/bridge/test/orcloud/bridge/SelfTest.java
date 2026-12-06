@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.List;
@@ -481,6 +482,37 @@ public final class SelfTest {
 		DesignMotors.writeForStart(start);
 		check("design motors: written to the session's motor folder as the design opens",
 				Files.exists(OrDoc.motorDir().resolve(file2)) && !DesignMotors.needsLoading(start));
+
+		// Its owner made a new version of the motor (another curve, here another designation too):
+		// the design switches to it as it opens, delays kept, and keeps the new file, not the old.
+		DesignMotors.setReplacements(Map.of("c.eng", List.of("b.eng", "a.eng"), "b.eng", List.of("a.eng")));
+		check("design motors: an earlier version goes to the newest",
+				"c.eng".equals(DesignMotors.newestOf("a.eng")) && "c.eng".equals(DesignMotors.newestOf("b.eng"))
+						&& DesignMotors.newestOf("c.eng") == null);
+		MotorConfiguration old = new MotorConfiguration(mount, fcid, mount.getDefaultMotorConfig());
+		old.setMotor(dm);
+		old.setEjectionDelay(7);
+		mount.setMotorConfig(old, fcid);
+		OrDoc.save(d, false);
+		String file3 = "feedface-dm38.eng";
+		Files.writeString(OrDoc.motorDir().resolve(file3), eng.replace("DM38-I300", "DM38-I320").replace("0.6 400", "0.6 430"),
+				StandardCharsets.UTF_8);
+		DesignMotors.setReplacements(Map.of(file3, List.of(file)));
+		Model before = OrDoc.toModel(d, simIds(d), null, withFile, true);
+		List<String> switched = DesignMotors.switchUpdated(d, true);
+		check("design motors: switched to the new version " + switched, switched.equals(List.of("DM38-I300 -> DM38-I320")));
+		Motor now = mount.getMotorConfig(fcid).getMotor();
+		check("design motors: the rocket has the new version, delay kept",
+				now != null && "DM38-I320".equals(now.getDesignation()) && mount.getMotorConfig(fcid).getEjectionDelay() == 7);
+		check("design motors: the new version is OpenRocket's own", now == findMotor("DM38-I320"));
+		Model after = OrDoc.toModel(d, simIds(d), null, before, true);
+		check("design motors: the new file goes with the design, the old one goes",
+				after.objs.containsKey("att:" + DesignMotors.FOLDER + file3) && !after.objs.containsKey(att));
+		check("design motors: the design names the new version",
+				after.get(mountId).v.get("motormount").contains(((info.openrocket.core.motor.ThrustCurveMotor) now).getDigest()));
+		check("design motors: switched once", DesignMotors.switchUpdated(d, true).isEmpty());
+		check("design motors: the switch can be undone", d.isUndoAvailable() && "Update motor".equals(d.getUndoDescription()));
+		DesignMotors.setReplacements(Collections.emptyMap());
 	}
 
 	private static Motor findMotor(String designation) {
