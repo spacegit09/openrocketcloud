@@ -447,6 +447,20 @@ try {
     await page.close();
   });
 
+  await check('someone who had signed up with a kis.ac address by 6 December 2026: free for good, and no plan notice', async () => {
+    await person('student@kis.ac', { created: '2026-12-01T08:00:00.000000', name: 'Kim Student' });
+    const page = await open('/account.html', 'student@kis.ac');
+    await waitText(page, '#now', /Free for good/);
+    assert.match(await page.$eval('#now', (e) => e.textContent), /email address gives you Rocket in Cloud free/);
+    assert.deepEqual(await page.$$eval('.plan-card', (els) => els.map((e) => e.dataset.plan)), ['group']);
+    await shot(page, 'account-domain', true);
+    await page.goto(`http://localhost:${WEB}/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#dashboard:not([hidden])');
+    await sleep(800);
+    assert.equal(await visible(page, '#plan-banner'), false);
+    await page.close();
+  });
+
   await check('payments not set up yet: plans shown, buying waits', async () => {
     payments = false;
     await person('waiting@example.com');

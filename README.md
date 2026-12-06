@@ -262,7 +262,10 @@ calculation came after 19.6 s before these and 12.4 s after; from Korea, 5 s, an
 
 The live site is paid (since 20 November 2026): every account gets a **free week** from its sign-up,
 then needs a plan; a plan can also be bought during the week, and starts at once. Accounts made
-before plans began (15 November 2026, `FREE_BEFORE`) and the app's admins keep using it free.
+before plans began (15 November 2026, `FREE_BEFORE`), accounts with a `kis.ac` address made
+before 6 December 2026, 05:16 UTC (`FREE_DOMAINS`; sign-in is by Google only, so the address is one
+Google vouches for) and the app's admins use it free, for good, with no plan or payment. Accounts
+with a `kis.ac` address made since get the free week and need a plan, like any other.
 
 | Plan | Price | |
 |---|---|---|

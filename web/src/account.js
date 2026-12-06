@@ -37,7 +37,7 @@ async function main() {
   if (new URLSearchParams(location.search).has('_ptxn') && st.sale) loadPaddle(st.sale).catch((e) => toast(e.message));
 }
 
-const forGood = () => ['admin', 'early', 'lifetime'].includes(st.access.kind);
+const forGood = () => ['admin', 'domain', 'early', 'lifetime'].includes(st.access.kind);
 
 /** account.html?buy=plan (a "Buy now" on the homepage): opens that plan's checkout, if they can buy it. */
 function buyFromLink(plan) {
@@ -108,6 +108,9 @@ function renderNow() {
   switch (a.kind) {
     case 'early':
       main = card('Free for good', 'You joined Rocket in Cloud before plans began, so it stays free for you. Thank you for being one of the first!');
+      break;
+    case 'domain':
+      main = card('Free for good', 'Your email address gives you Rocket in Cloud free, for good: no plan or payment needed.');
       break;
     case 'admin':
       main = card('Free', 'You run this site.');

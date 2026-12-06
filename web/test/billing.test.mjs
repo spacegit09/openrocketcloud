@@ -48,7 +48,7 @@ function setup({ payments = true } = {}) {
       /** The same for the Launch Planner's and the Logbook's functions (flights: list and delete are open). */
       gateFull: (action) => requirePlan(ctxOf(me), action, OPEN_ACTIONS.flights, { full: true }),
       /** What the actors ask: no fingerprint, by user id. */
-      actor: () => lookAccess(db, { id: u.id, created, role }),
+      actor: () => lookAccess(db, { id: u.id, email, created, role }),
       /** Their free week, moved back so it ended `days` ago. */
       endTrial: async (days = 1) => {
         await billing({ action: 'status' }); // the site has seen them: their week has started
@@ -248,6 +248,40 @@ test('people from before plans began, and admins, keep using it free', async () 
   await assert.rejects(early.billing({ action: 'checkout', plan: 'monthly' }), refused(409, /for good/));
   await assert.rejects(early.billing({ action: 'checkout', plan: 'lifetime' }), refused(409, /for good/));
   assert.match((await early.billing({ action: 'checkout', plan: 'group' })).transactionId, /^txn_/);
+});
+
+test('people who had signed up with a kis.ac address by 6 December 2026 use it free, for good; later ones do not', async () => {
+  const { db, person } = setup();
+  // Joined after plans began, a free week long over.
+  const kim = await person('student@kis.ac', { created: '2026-12-01T08:00:00.000000' });
+  const st = await kim.status();
+  assert.equal(st.access.kind, 'domain');
+  assert.deepEqual([st.access.ok, st.access.full, st.access.trialEnds], [true, true, null]);
+  assert.equal((await db.Account.filter({ user_id: kim.id })).length, 0, 'no free week to keep');
+  await kim.gate('create');
+  await kim.gateFull('create'); // the Launch Planner, the Logbook and the Motor Designer too
+  assert.equal((await kim.actor()).kind, 'domain', 'the actors let them in too');
+  assert.equal((await (await person('Teacher@KIS.ac'.toLowerCase(), { created: '2026-12-06T05:15:59.999000' })).status()).access.kind, 'domain', 'the last moment');
+  // Signed up since: the free week, then a plan, like anyone.
+  const later = await person('new@kis.ac', { created: '2026-12-06T05:16:00.000000' });
+  assert.equal((await later.status()).access.trialEnds, new Date(Date.parse('2026-12-06T05:16:00Z') + TRIAL_MS).toISOString());
+  await later.endTrial();
+  assert.equal((await later.status()).access.kind, 'none');
+  await assert.rejects(later.gate('create'), refused(402));
+  const today = await person('today@kis.ac');
+  assert.notEqual((await today.status()).access.kind, 'domain');
+  await assert.rejects(kim.billing({ action: 'checkout', plan: 'monthly' }), refused(409, /for good/));
+  await assert.rejects(kim.billing({ action: 'checkout', plan: 'lifetime' }), refused(409, /for good/));
+  // Only that domain: not one ending like it, nor one under it.
+  for (const email of ['someone@notkis.ac', 'someone@kis.ac.example.com', 'someone@mail.kis.ac', 'kis.ac@example.com']) {
+    const p = await person(email);
+    await p.endTrial();
+    assert.equal((await p.status()).access.kind, 'none', email);
+  }
+  for (const email of ['someone@notkis.ac', 'someone@kis.ac.example.com', 'someone@mail.kis.ac', 'kis.ac@example.com']) {
+    assert.notEqual(accessOf({ user: { id: 'x', email, created: '2026-12-01T08:00:00.000000' }, now: Date.now() }).kind, 'domain', email);
+  }
+  assert.equal(accessOf({ user: { id: 'x', email: ' Someone@KIS.AC ', created: '2026-12-01T08:00:00.000000' }, now: Date.now() }).kind, 'domain');
 });
 
 test('monthly: paid, renewed, cancelled at the end of the month, resumed, ended', async () => {

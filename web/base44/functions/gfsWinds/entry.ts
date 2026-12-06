@@ -10,7 +10,7 @@ export default async function (req: Request): Promise<Response> {
   const base44 = createClientFromRequest(req);
   const me = await base44.auth.me().catch(() => null);
   if (!me?.email) return Response.json({ error: "Please sign in." }, { status: 401 });
-  const plan = await lookAccess(base44.asServiceRole.entities, { id: String(me.id), created: me.created_date, role: me.role })
+  const plan = await lookAccess(base44.asServiceRole.entities, { id: String(me.id), email: me.email, created: me.created_date, role: me.role })
     .catch(() => ({ ok: true })); // not known: let them in
   if (!plan.ok) return Response.json({ error: PLAN_MESSAGE, code: PLAN_REQUIRED }, { status: 402 });
   // The Launch Planner is not part of a plan for OpenRocket only.

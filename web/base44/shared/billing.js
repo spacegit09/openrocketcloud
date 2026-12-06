@@ -2,7 +2,8 @@
 //
 // Everyone gets a free week from when they signed up (it does not wait for plans to begin), and
 // may buy a plan at any time, the week included. People who joined before plans began
-// (FREE_BEFORE) and the app's admins keep using it free. After the week, someone needs one of
+// (FREE_BEFORE), those who had signed up with an address at one of FREE_DOMAINS by then, and the
+// app's admins use it free. After the week, someone needs one of
 // these plans (prices in US dollars, set in Paddle by scripts/paddle-setup.mjs):
 //   monthly    US$1 a month, a Paddle subscription they can cancel at any time
 //   lifetime   US$5 once, for one person, for good
@@ -24,6 +25,18 @@
 
 /** People whose account is older than this use Rocket in Cloud free, for good. */
 export const FREE_BEFORE = Date.parse('2026-11-15T11:30:00Z');
+/**
+ * People who had signed up by the time given with an address at the domain (their Google
+ * account's, the only way to sign in) use Rocket in Cloud free, for good: no plan, no payment.
+ * Anyone signing up with such an address later gets the free week and needs a plan, like everyone.
+ */
+export const FREE_DOMAINS = { 'kis.ac': '2026-12-06T05:16:00Z' };
+
+/** The domain of `email` if it is one of FREE_DOMAINS and the account was made (`created`) before its time, else null. */
+export function freeDomain(email, created) {
+  const d = /^[^@\s]+@([^@\s]+)$/.exec(String(email ?? '').trim().toLowerCase())?.[1];
+  return d && Object.hasOwn(FREE_DOMAINS, d) && when(created) < Date.parse(FREE_DOMAINS[d]) ? d : null;
+}
 /**
  * When plans begin (an ISO time), or null: until then nobody needs a plan. From then on, someone
  * whose free week (from their sign-up) is over needs one at once. Set once Paddle's live account
@@ -116,19 +129,21 @@ const oldest = (list) => list.slice().sort((a, b) => (when(a.created_date) - whe
 // ------------------------------------------------------------------ who may use it
 
 /**
- * 'admin' or 'early' for someone who uses the site free, for good; else null. `user` is
- * { id, created (their Base44 account's created_date), role }. An account of unknown age counts as
- * early: better to let someone in free than to lock out one of the people from before plans.
+ * 'admin', 'domain' (signed up in time with an address at one of FREE_DOMAINS) or 'early' for someone who uses the
+ * site free, for good; else null. `user` is { id, email, created (their Base44 account's
+ * created_date), role }. An account of unknown age counts as early: better to let someone in free
+ * than to lock out one of the people from before plans.
  */
 export function freeKind(user) {
   if (user?.role === 'admin') return 'admin';
+  if (freeDomain(user?.email, user?.created)) return 'domain';
   const t = when(user?.created);
   return Number.isNaN(t) || t < FREE_BEFORE ? 'early' : null;
 }
 
 /**
  * What someone may do, from their records: { ok, full, kind, until, trialEnds, groupId, openrocket },
- * kind being 'admin' | 'early' | 'lifetime' | 'group' | 'monthly' | 'open' (plans have not begun) |
+ * kind being 'admin' | 'domain' | 'early' | 'lifetime' | 'group' | 'monthly' | 'open' (plans have not begun) |
  * 'trial' | 'openrocket' (OpenRocket only, after their free week) | 'waiting' (their week is over,
  * but Paddle does not take payments yet: CHECKOUT_OPEN) | 'none' (the best they have).
  * `ok`: they may use the site; `full`: the Launch Planner, the Logbook and the Motor Designer too.
@@ -593,7 +608,7 @@ export function cleanMembers(list, ownerEmail) {
  */
 export async function billingApi(ctx, body) {
   const { db, me } = ctx;
-  const user = { id: me.id, created: me.created, role: me.role };
+  const user = { id: me.id, email: me.email, created: me.created, role: me.role };
   const paddle = () => (ctx.paddle && ctx.paddleToken ? ctx.paddle : fail(503, 'Payments are not set up yet. Please try again later.'));
   const owned = async () => oldest((await db.Group.filter({ owner_id: me.id })).filter((g) => g.owner_id === me.id));
   // Paddle's own messages are for developers: the person sees what to do.
@@ -618,7 +633,7 @@ export async function billingApi(ctx, body) {
       const quantity = plan === 'seat' ? Number(body.quantity) : 1;
       if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_EXTRA_AT_ONCE) fail(400, `Choose how many people to add: 1 to ${MAX_EXTRA_AT_ONCE}.`);
       const { access, purchases } = await loadAccess(db, user, { key: await ctx.s.lookupKey(me.email) });
-      const forGood = ['admin', 'early', 'lifetime'].includes(access.kind);
+      const forGood = ['admin', 'domain', 'early', 'lifetime'].includes(access.kind);
       const monthly = purchases.some((p) => p.kind === 'monthly' && LIVE.has(p.status));
       const group = await owned();
       if (plan === 'monthly' && forGood) fail(409, 'You already have Rocket in Cloud for good.');
@@ -755,7 +770,7 @@ const accessCache = new Map(); // user id -> { at, full }
 export async function requirePlan(ctx, action, open = [], { full = false } = {}) {
   if (open.includes(action)) return;
   const { db, s, me } = ctx;
-  const user = { id: me.id, created: me.created, role: me.role };
+  const user = { id: me.id, email: me.email, created: me.created, role: me.role };
   if (freeKind(user)) return;
   const kept = accessCache.get(me.id);
   if (kept && Date.now() - kept.at < 60_000 && (!full || kept.full)) return;

@@ -19,7 +19,7 @@ export default class Forecasts extends Actor {
       return;
     }
     const access = await this.client.asServiceRole.entities.User.get(String(conn.identity.userId))
-      .then((u: any) => lookAccess(this.client.asServiceRole.entities, { id: String(conn.identity.userId), created: u?.created_date ?? null, role: u?.role ?? null }))
+      .then((u: any) => lookAccess(this.client.asServiceRole.entities, { id: String(conn.identity.userId), email: u?.email ?? null, created: u?.created_date ?? null, role: u?.role ?? null }))
       .catch(() => ({ ok: true, full: true })); // not known: let them in
     if (!access.ok) {
       conn.reject(4002, PLAN_MESSAGE);
