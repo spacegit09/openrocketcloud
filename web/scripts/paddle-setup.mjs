@@ -1,4 +1,4 @@
-// Sets up Paddle (paddle.com) for the plans (base44/shared/billing.js): the product and its four
+// Sets up Paddle (paddle.com) for the plans (base44/shared/billing.js): the product and its
 // prices, the default payment link (the plan page, which opens Paddle's checkout), the webhook to
 // the paddleWebhook function, and a client-side token for Paddle.js. Run it once for Paddle's
 // sandbox and once for the live account; running it again finds what it made before.
@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { PRICES, paddleApi } from '../base44/shared/billing.js';
 
 const APP = 'rocket-in-cloud';
+const usd = (n) => `US$${Number.isInteger(n) ? n : n.toFixed(2)}`;
 export const EVENTS = [
   'transaction.paid', 'transaction.completed',
   'subscription.created', 'subscription.updated', 'subscription.activated', 'subscription.canceled',
@@ -36,6 +37,7 @@ const PLANS = {
   group: { name: 'Group of 10', description: 'Rocket in Cloud for you and 9 people you choose, for good', max: 1 },
   seat: { name: 'Extra person', description: 'One more person in your Rocket in Cloud group, for good', max: 100 },
   openrocket: { name: 'OpenRocket', description: 'OpenRocket in Rocket in Cloud for one person, for good (no Launch Planner or Logbook)', max: 1 },
+  openrocketMonthly: { name: 'OpenRocket monthly', description: 'OpenRocket in Rocket in Cloud for one person, monthly (no Launch Planner or Logbook)', recurring: true, max: 1 },
 };
 
 /** Sets up Paddle; returns what it found or made. `log` gets a line per step. */
@@ -71,7 +73,7 @@ export async function setUpPaddle({ apiKey, site, webhook = null, taxMode = 'ext
         // The price changed in billing.js: new checkouts charge the new one. A subscription keeps
         // the price it began with unless it is changed in Paddle.
         prices[plan] = await paddle.patch(`/prices/${found.id}`, { unit_price: { amount: cents, currency_code: 'USD' } });
-        log(`Price ${plan}: ${found.id} (changed from ${found.unit_price?.amount} ${found.unit_price?.currency_code} cents to US$${PRICES[plan]})`);
+        log(`Price ${plan}: ${found.id} (changed from ${found.unit_price?.amount} ${found.unit_price?.currency_code} cents to ${usd(PRICES[plan])})`);
       }
       continue;
     }
@@ -85,7 +87,7 @@ export async function setUpPaddle({ apiKey, site, webhook = null, taxMode = 'ext
       quantity: { minimum: 1, maximum: p.max },
       custom_data: { plan },
     });
-    log(`Price ${plan}: ${prices[plan].id} (made, US$${PRICES[plan]}${p.recurring ? ' a month' : ''})`);
+    log(`Price ${plan}: ${prices[plan].id} (made, ${usd(PRICES[plan])}${p.recurring ? ' a month' : ''})`);
   }
 
   const checkoutUrl = `${origin}/account.html`;

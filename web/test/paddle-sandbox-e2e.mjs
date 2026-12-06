@@ -251,6 +251,42 @@ if (!explore && !process.argv.includes('noexplore')) {
       await page.close();
     });
 
+    await check('OpenRocket monthly plan: US$0.70 a month, subscribed, cancelled and kept, in Paddle', async () => {
+      const u = people.openrocketMonthly = await person('ormonthly');
+      const page = await open('/account.html', u);
+      await page.waitForSelector('.plan-card[data-plan=openrocketMonthly] button:not([disabled])', { timeout: 20_000 });
+      await page.click('.plan-card[data-plan=openrocketMonthly] button');
+      await payByCard(page);
+      await waitText(page, '#now', /OpenRocket monthly plan[\s\S]*Renews on/);
+      await page.screenshot({ path: join(out, 'sandbox-openrocket-monthly-paid.png') });
+      await closeCheckout(page);
+      const [p] = await purchases(u);
+      assert.deepEqual([p.kind, p.status], ['openrocketMonthly', 'active']);
+      assert.match(p.paddle_id, /^sub_/);
+      ids.subscriptions.push(p.paddle_id);
+      const sub = await paddle.get(`/subscriptions/${p.paddle_id}`);
+      assert.deepEqual([sub.items[0].price.unit_price.amount, sub.items[0].price.unit_price.currency_code, sub.billing_cycle.interval], ['70', 'USD', 'month']);
+      let txn;
+      for (let i = 0; i < 30; i++) {
+        [txn] = await paddle.get(`/transactions?subscription_id=${p.paddle_id}`);
+        if (txn?.status === 'completed') break;
+        await sleep(2000);
+      }
+      assert.equal(txn.status, 'completed');
+      log(`  Paddle charged ${txn.details.totals.grand_total} ${txn.currency_code} (tax ${txn.details.totals.tax}, Paddle's fee ${txn.details.totals.fee ?? '?'}), country ${txn.address?.country_code ?? '?'}`);
+      assert.equal((await call('designs', u, { action: 'list' })).status, 200);
+      page.on('dialog', (d) => d.accept());
+      await page.evaluate(() => [...document.querySelectorAll('#now button')].find((b) => /Cancel plan/.test(b.innerText)).click());
+      await page.waitForSelector('dialog[open] footer button.primary');
+      await page.click('dialog[open] footer button.primary');
+      await waitText(page, '#now', /Cancelled: it ends on/);
+      assert.equal((await paddle.get(`/subscriptions/${p.paddle_id}`)).scheduled_change?.action, 'cancel');
+      await page.evaluate(() => [...document.querySelectorAll('#now button')].find((b) => /Keep my plan/.test(b.innerText)).click());
+      await waitText(page, '#now', /Renews on/);
+      assert.equal((await paddle.get(`/subscriptions/${p.paddle_id}`)).scheduled_change, null);
+      await page.close();
+    });
+
     await check('group plan and two more places, paid in Paddle', async () => {
       const u = people.group = await person('group');
       const page = await open('/account.html', u);
@@ -313,7 +349,7 @@ if (!explore && !process.argv.includes('noexplore')) {
       log('  plans from syncs:', JSON.stringify(viaSync));
       log('  plans from events:', JSON.stringify(viaEvents));
       assert.deepEqual(viaEvents, viaSync);
-      assert.deepEqual(viaSync, { declined: 'none', lifetime: 'lifetime', monthly: 'monthly', group: 'group' });
+      assert.deepEqual(viaSync, { declined: 'none', lifetime: 'lifetime', monthly: 'monthly', openrocketMonthly: 'openrocket', group: 'group' });
       const [g] = await fresh.Group.filter({ owner_id: people.group.id });
       assert.equal(g.seats, 12);
     });

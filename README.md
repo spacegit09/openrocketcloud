@@ -200,7 +200,7 @@ is JSRM's, not SRM's. Motors are saved sealed (`MotorDesign` records, `motorDesi
 download as RASP .eng files, and go into OpenRocket's motor selector as custom motors; one chosen in
 a shared design goes with the design, for everyone in it, and a new version of it replaces the old
 one in the designs that use it (see **Motors** below). It comes with
-the Monthly, Individual and Group plans, not the OpenRocket plan.
+the Monthly, Individual and Group plans, not the OpenRocket plans.
 
 **Casing Design**, chosen at the top beside Motor Design (whose worksheets' tabs are at the bottom), follows Nakka's CASING.XLS (version 1.03,
 <https://www.nakka-rocketry.net/softw.html#CAS>), in `web/src/motor/casing.js`: from the tube's
@@ -271,6 +271,7 @@ with a `kis.ac` address made since get the free week and need a plan, like any o
 |---|---|---|
 | Monthly | US$1 a month | a subscription, cancelled at any time on the plan page |
 | OpenRocket | US$1 once | for one person, for good: OpenRocket only (not the Launch Planner, the Logbook or the Motor Designer) |
+| OpenRocket monthly | US$0.70 a month | OpenRocket only, as a subscription cancelled at any time on the plan page (US$0.70 is the least Paddle charges at once) |
 | Individual | US$5 once | for one person, for good |
 | Group | US$10 once | the buyer and 9 people they add by Google address on the plan page |
 | Extra place | US$3 once each | one more person in a group |
@@ -280,7 +281,9 @@ plan page (`web/account.html`), shows the price in the buyer's currency where it
 and pays VAT and sales tax in every country. The rules are in `web/base44/shared/billing.js`. The
 `billing` function gives the page its status, makes a Paddle transaction for the plan chosen,
 records it as soon as the buyer has paid, keeps a group's people, and cancels or keeps a monthly
-plan. The `paddleWebhook` function hears from Paddle about payments, renewals, cancellations,
+plan. Buying a plan that covers a monthly plan someone pays for (Individual, Monthly over
+OpenRocket monthly, OpenRocket once over OpenRocket monthly) stops that one at the end of the month
+paid for. The `paddleWebhook` function hears from Paddle about payments, renewals, cancellations,
 refunds and chargebacks. Paddle signs each event, and events may come twice, late or out of order;
 each one is applied as the latest news about its purchase, and older news is ignored. These records
 are all closed to browsers, and none holds a card number:
@@ -315,7 +318,7 @@ enables its checkout once the account's onboarding is complete; it has since 26 
 While it is false, nobody whose week is over is locked out, and the plan page says payments open
 soon instead of offering a checkout.
 
-The script makes the product and its four prices, sets the default payment link (the plan page),
+The script makes the product and its prices, sets the default payment link (the plan page),
 makes the webhook and a client-side token for Paddle.js, and prints the secrets to set. Running it
 again finds what it made before. Without the secrets the site still works: the free week runs and
 the plan page says payments open soon. A live Paddle account must have the site's domain approved
@@ -352,6 +355,7 @@ cards:
 - a declined card;
 - the individual plan;
 - the monthly plan, cancelled and kept;
+- the OpenRocket monthly plan (US$0.70), cancelled and kept;
 - a group plan with two more places.
 
 It then runs Paddle's own records of those purchases through the webhook code and checks they give

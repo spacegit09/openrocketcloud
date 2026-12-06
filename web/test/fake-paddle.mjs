@@ -221,6 +221,7 @@ export function fakePaddle({ now = () => Date.now() } = {}) {
         group: addPrice({ plan: 'group', amount: 10 }),
         seat: addPrice({ plan: 'seat', amount: 3 }),
         openrocket: addPrice({ plan: 'openrocket', amount: 1 }),
+        openrocketMonthly: addPrice({ plan: 'openrocketMonthly', amount: 0.7, recurring: true }),
       };
     },
     /** Events from API calls since last asked. */

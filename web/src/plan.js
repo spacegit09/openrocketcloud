@@ -13,6 +13,7 @@ export const PLANS = {
   lifetime: { name: 'Individual', price: 'US$5', per: 'once', points: ['Everything in Rocket in Cloud, for one person', 'Pay once, no subscription'] },
   group: { name: 'Group', price: 'US$10', per: 'once', points: ['You and 9 people you choose, for good', 'Change the people at any time', 'More people: US$3 each, once'] },
   openrocket: { name: 'OpenRocket', price: 'US$1', per: 'once', points: ['OpenRocket in your browser, for one person, for good', 'Without the Launch Planner, the Logbook and the Motor Designer'] },
+  openrocketMonthly: { name: 'OpenRocket monthly', price: 'US$0.70', per: 'a month', points: ['OpenRocket in your browser, for one person', 'Without the Launch Planner, the Logbook and the Motor Designer', 'Cancel at any time'] },
 };
 export const SEAT_PRICE = 3;
 
@@ -57,7 +58,7 @@ export function showPlanWall({ upgrade = false } = {}) {
       h('p', {}, 'Your OpenRocket plan covers designing in OpenRocket. The Launch Planner, the Logbook and the Motor Designer come with the Monthly (US$1 a month), Individual (US$5 once) and Group plans.'),
       h('p', { class: 'hint' }, 'Your designs, launch plans, logbooks and motors are kept.')), actions)
     : modal('Choose a plan to continue', h('div', { class: 'plan-wall' },
-      h('p', {}, 'Your free week has ended. To keep designing, planning launches and keeping logbooks, choose a plan: US$1 a month, or pay once.'),
+      h('p', {}, 'Your free week has ended. To keep designing, planning launches and keeping logbooks, choose a plan: monthly from US$0.70, or pay once.'),
       h('p', { class: 'hint' }, 'Your work is kept, and you can still download your designs from your dashboard.')), actions));
   wall.classList.add('plan-wall-dialog');
   if (!wallClosable) wall.addEventListener('cancel', (e) => e.preventDefault());
@@ -139,7 +140,7 @@ async function settle(transactionId) {
 }
 
 /**
- * Buys `plan` ('monthly', 'lifetime', 'group' or 'seat', `quantity` of them) in Paddle's checkout,
+ * Buys `plan` ('monthly', 'openrocketMonthly', 'openrocket', 'lifetime', 'group' or 'seat', `quantity` of them) in Paddle's checkout,
  * over the page. Resolves with their new status once the purchase is recorded, or null if they
  * closed the checkout without paying. `onPaid` is called as soon as Paddle says it is paid.
  */

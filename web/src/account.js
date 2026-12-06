@@ -1,5 +1,5 @@
 // The plan page: what the signed-in person has (free week, a plan, a place in someone's group),
-// the plans to buy (Paddle's checkout over the page), their monthly plan (cancel, keep, payment
+// the plans to buy (Paddle's checkout over the page), their monthly plans (cancel, keep, payment
 // details), and for a group's buyer, its people and more places. Rules in base44/shared/billing.js.
 import './style.css';
 import { api, currentUser, signOut } from './base44.js';
@@ -119,7 +119,9 @@ function renderNow() {
       main = card('Individual plan', 'Rocket in Cloud is yours for good. Thank you!');
       break;
     case 'openrocket':
-      main = card('OpenRocket plan', 'OpenRocket in your browser is yours for good. The Launch Planner, the Logbook and the Motor Designer come with the plans below.');
+      main = st.openrocket || !st.openrocketMonthly
+        ? card('OpenRocket plan', 'OpenRocket in your browser is yours for good. The Launch Planner, the Logbook and the Motor Designer come with the plans below.')
+        : subscriptionCard('openrocketMonthly', `acct-card acct-${a.kind}`);
       break;
     case 'group':
       main = ownsGroup()
@@ -127,7 +129,7 @@ function renderNow() {
         : card(`In ${owner?.owner_name ?? 'someone'}’s group`, `${owner?.owner_name ?? 'Someone'}${owner?.owner_email ? ` (${owner.owner_email})` : ''} gave you a place in their group plan. If they take you off the list, you will need a plan of your own.`);
       break;
     case 'monthly':
-      main = monthlyCard(`acct-card acct-${a.kind}`);
+      main = subscriptionCard('monthly', `acct-card acct-${a.kind}`);
       break;
     case 'waiting':
       main = card('Your free week has ended', 'Payments open in a day or two. Until then, you can keep using Rocket in Cloud; after that, you will need a plan to continue.');
@@ -149,8 +151,10 @@ function renderNow() {
       main = card('Your free week has ended', 'Choose a plan below to keep designing, planning launches and keeping logbooks. Your work is kept: you can still download your designs from your dashboard.');
   }
   const parts = [main];
-  // A monthly plan still running beside a plan for good (until the end of the month paid for).
-  if (st.monthly && a.kind !== 'monthly') parts.push(monthlyCard());
+  // A monthly plan still running beside another plan (until the end of the month paid for), or
+  // bought during the free week.
+  if (st.monthly && a.kind !== 'monthly') parts.push(subscriptionCard('monthly'));
+  if (st.openrocketMonthly && !(a.kind === 'openrocket' && !st.openrocket)) parts.push(subscriptionCard('openrocketMonthly'));
   if (st.bought && st.sale) {
     const portal = h('button', { class: 'ghost link' }, 'Payment details and receipts');
     portal.onclick = () => busy(portal, async () => {
@@ -172,26 +176,35 @@ function renderNow() {
   $('#now').replaceChildren(...parts);
 }
 
-function monthlyCard(cls = 'acct-card acct-sub') {
-  const m = st.monthly;
-  const box = (text, ...actions) => h('div', { class: cls }, h('h3', {}, 'Monthly plan'), h('p', {}, text),
+const SUBSCRIPTIONS = {
+  monthly: { title: 'Monthly plan', what: 'Everything in Rocket in Cloud, for US$1 a month.', payment: 'monthly payment' },
+  openrocketMonthly: { title: 'OpenRocket monthly plan', what: 'OpenRocket in your browser, for US$0.70 a month.', payment: 'OpenRocket monthly payment' },
+};
+
+/** One of their monthly plans (`plan`: monthly or openrocketMonthly): when it renews; cancel it, or keep it. */
+function subscriptionCard(plan, cls = 'acct-card acct-sub') {
+  const m = st[plan];
+  const { title, what, payment } = SUBSCRIPTIONS[plan];
+  const box = (text, ...actions) => h('div', { class: cls }, h('h3', {}, title), h('p', {}, text),
     actions.length ? h('div', { class: 'row acct-actions' }, actions) : null);
   if (m.cancelAt) {
     const keep = h('button', { class: 'primary' }, 'Keep my plan');
-    keep.onclick = () => busy(keep, () => api('billing', { action: 'resume' }));
-    const why = forGood() || st.access.kind === 'group' ? ' You don’t need it any more.' : '';
+    keep.onclick = () => busy(keep, () => api('billing', { action: 'resume', plan }));
+    const covered = forGood() || st.access.kind === 'group'
+      || (plan === 'openrocketMonthly' && (st.openrocket || (st.monthly && !st.monthly.cancelAt)));
+    const why = covered ? ' You don’t need it any more.' : '';
     return box(`Cancelled: it ends on ${dateText(m.cancelAt)}, and you are not charged again.${why}`, ...(why ? [] : [keep]));
   }
   if (m.status === 'past_due') {
-    return box('Your last monthly payment did not go through. Paddle will try again; to keep your plan, update your card under “Payment details and receipts” below.');
+    return box(`Your last ${payment} did not go through. Paddle will try again; to keep your plan, update your card under “Payment details and receipts” below.`);
   }
   const cancel = h('button', {}, 'Cancel plan');
   cancel.onclick = async () => {
     const end = m.endsAt ? dateText(m.endsAt) : 'the end of the month you paid for';
-    if (!(await confirmDialog('Cancel your monthly plan?', `It keeps working until ${end}, and you are not charged again. You can change your mind until then.`, 'Cancel plan', true))) return;
-    busy(cancel, () => api('billing', { action: 'cancel' }));
+    if (!(await confirmDialog(`Cancel your ${plan === 'monthly' ? 'monthly' : 'OpenRocket monthly'} plan?`, `It keeps working until ${end}, and you are not charged again. You can change your mind until then.`, 'Cancel plan', true))) return;
+    busy(cancel, () => api('billing', { action: 'cancel', plan }));
   };
-  return box(`Everything in Rocket in Cloud, for US$1 a month. ${m.endsAt ? `Renews on ${dateText(m.endsAt)}.` : 'Renews every month.'}`, cancel);
+  return box(`${what} ${m.endsAt ? `Renews on ${dateText(m.endsAt)}.` : 'Renews every month.'}`, cancel);
 }
 
 // ------------------------------------------------------------------ plans to buy
@@ -212,11 +225,20 @@ function renderPlans() {
       button);
   };
   const cards = [];
+  const yours = (m) => ({ state: m.cancelAt ? `Yours until ${dateText(m.cancelAt)}` : 'Your plan' });
+  // A monthly plan they pay for, which buying the card's plan stops at the end of the month paid for.
+  const switchFrom = (plan, kinds) => {
+    const from = kinds.find((k) => st[k] && !st[k].cancelAt);
+    return from ? { note: `Your ${from === 'monthly' ? 'monthly' : 'OpenRocket monthly'} plan then stops at the end of the month you paid for.`, label: `Switch for ${PLANS[plan].price}` } : {};
+  };
   // OpenRocket only, for anyone without a plan that already includes it.
-  if (!forGood() && !st.monthly && st.access.kind !== 'group') cards.push(card('openrocket', st.openrocket ? { state: 'Your plan' } : {}));
+  if (!forGood() && !st.monthly && st.access.kind !== 'group') {
+    if (!st.openrocket) cards.push(card('openrocketMonthly', st.openrocketMonthly ? yours(st.openrocketMonthly) : {}));
+    cards.push(card('openrocket', st.openrocket ? { state: 'Your plan' } : switchFrom('openrocket', ['openrocketMonthly'])));
+  }
   if (!forGood()) {
-    cards.push(card('monthly', st.monthly ? { state: st.monthly.cancelAt ? `Yours until ${dateText(st.monthly.cancelAt)}` : 'Your plan' } : {}));
-    cards.push(card('lifetime', st.monthly && !st.monthly.cancelAt ? { note: 'Your monthly plan then stops at the end of the month you paid for.', label: `Switch for ${PLANS.lifetime.price}` } : {}));
+    cards.push(card('monthly', st.monthly ? yours(st.monthly) : switchFrom('monthly', ['openrocketMonthly'])));
+    cards.push(card('lifetime', switchFrom('lifetime', ['monthly', 'openrocketMonthly'])));
   }
   cards.push(card('group', ownsGroup() ? { state: 'You have this' } : {}));
   const title = forGood() ? 'For your team' : ['open', 'trial', 'waiting', 'none'].includes(st.access.kind) ? 'Choose a plan' : 'Other plans';

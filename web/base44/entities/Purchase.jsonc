@@ -12,7 +12,7 @@
     },
     "kind": {
       "type": "string",
-      "description": "monthly, lifetime, group, seat (extra places in a group), or openrocket (OpenRocket only)"
+      "description": "monthly, lifetime, group, seat (extra places in a group), openrocket (OpenRocket only), or openrocketMonthly (OpenRocket only, monthly)"
     },
     "user_id": {
       "type": "string",

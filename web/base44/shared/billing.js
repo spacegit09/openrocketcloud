@@ -9,13 +9,16 @@
 //   lifetime   US$5 once, for one person, for good
 //   openrocket US$1 once, for one person, for good: OpenRocket only (the design page, its sharing
 //              and live co-editing), not the Launch Planner, the Logbook or the Motor Designer
+//   openrocketMonthly
+//              US$0.70 a month, a Paddle subscription: OpenRocket only, as the openrocket plan
+//              (US$0.70 is the least Paddle charges at once)
 //   group      US$10 once, for the buyer and 9 people they name by their Google address
 //   seat       US$3 once each: one more person in the buyer's group
 // Paddle (paddle.com) sells the plans as merchant of record: its checkout takes the payment and
 // the buyer's VAT or sales tax, in their currency, and tells the paddleWebhook function about
 // payments, renewals, cancellations and refunds. The records, all closed to browsers:
 //   Account   per person: when their free week started, and their Paddle customer id
-//   Purchase  per Paddle subscription (monthly) or transaction (the one-time plans)
+//   Purchase  per Paddle subscription (the monthly plans) or transaction (the one-time plans)
 //   Group     per group buyer: its places, its members (addresses sealed), and the members it lets
 //             in, by keyed fingerprint (for the functions) and by Base44 user id (for the
 //             actors, which cannot make fingerprints: Base44 gives them no app secrets)
@@ -68,7 +71,7 @@ export const GROUP_SIZE = 10;
 export const MAX_PLACES = 1000;
 export const MAX_EXTRA_AT_ONCE = 100;
 /** Prices as the site shows them (Paddle charges what scripts/paddle-setup.mjs set there). */
-export const PRICES = { monthly: 1, lifetime: 5, group: 10, seat: 3, openrocket: 1 };
+export const PRICES = { monthly: 1, lifetime: 5, group: 10, seat: 3, openrocket: 1, openrocketMonthly: 0.7 };
 export const PLAN_REQUIRED = 'plan_required';
 const PAYMENTS_SOON = 'Payments open in a day or two. Please try again then.';
 /**
@@ -87,8 +90,10 @@ export const PLAN_MESSAGE = 'Your free week has ended. Choose a plan to keep usi
 export const PLAN_UPGRADE = 'plan_upgrade';
 export const UPGRADE_MESSAGE = 'Your OpenRocket plan covers designing in OpenRocket. The Launch Planner, the Logbook and the Motor Designer come with the Monthly, Individual and Group plans.';
 
-const PLANS = new Set(['monthly', 'lifetime', 'group', 'seat', 'openrocket']);
+const PLANS = new Set(['monthly', 'lifetime', 'group', 'seat', 'openrocket', 'openrocketMonthly']);
 const ONE_TIME = new Set(['lifetime', 'group', 'seat', 'openrocket']);
+/** The plans paid every month (Paddle subscriptions). */
+const RECURRING = new Set(['monthly', 'openrocketMonthly']);
 /** Subscription states that keep a monthly plan going (past_due: Paddle is retrying the payment). */
 const LIVE = new Set(['active', 'trialing', 'past_due']);
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -144,9 +149,11 @@ export function freeKind(user) {
 /**
  * What someone may do, from their records: { ok, full, kind, until, trialEnds, groupId, openrocket },
  * kind being 'admin' | 'domain' | 'early' | 'lifetime' | 'group' | 'monthly' | 'open' (plans have not begun) |
- * 'trial' | 'openrocket' (OpenRocket only, after their free week) | 'waiting' (their week is over,
+ * 'trial' | 'openrocket' (OpenRocket only, once or monthly, after their free week) | 'waiting' (their week is over,
  * but Paddle does not take payments yet: CHECKOUT_OPEN) | 'none' (the best they have).
  * `ok`: they may use the site; `full`: the Launch Planner, the Logbook and the Motor Designer too.
+ * `openrocket`: they have an OpenRocket plan (once or monthly). `until`: when the monthly plan or
+ * the free week they are using runs to.
  * `groups` are the Group records they are in, as owner or as a member let in.
  */
 export function accessOf({ user, account = null, purchases = [], groups = [], now = Date.now() }) {
@@ -160,20 +167,29 @@ export function accessOf({ user, account = null, purchases = [], groups = [], no
   const lifetime = purchases.some((p) => p.kind === 'lifetime' && p.status === 'completed');
   const group = groups.find((g) => (Number(g.seats) || 0) > 0
     && (g.owner_id === user.id || (g.access ?? []).includes(user.id))) ?? null;
-  const monthly = purchases.filter((p) => p.kind === 'monthly' && LIVE.has(p.status))
-    .sort((a, b) => (when(b.ends_at) || 0) - (when(a.ends_at) || 0))[0] ?? null;
-  const openrocket = purchases.some((p) => p.kind === 'openrocket' && p.status === 'completed');
-  // The OpenRocket plan counts once their free week (everything) is over.
+  const monthly = liveSubscription(purchases, 'monthly');
+  const openrocketMonthly = liveSubscription(purchases, 'openrocketMonthly');
+  const openrocketOnce = purchases.some((p) => p.kind === 'openrocket' && p.status === 'completed');
+  const openrocket = openrocketOnce || Boolean(openrocketMonthly);
+  // The OpenRocket plans count once their free week (everything) is over.
   const kind = free ?? (lifetime ? 'lifetime' : group ? 'group' : monthly ? 'monthly' : !begun ? 'open' : now < trialEnds ? 'trial' : openrocket ? 'openrocket' : checkoutOpen ? 'none' : 'waiting');
   return {
     ok: kind !== 'none',
     full: kind !== 'none' && kind !== 'openrocket',
     openrocket,
     kind,
-    until: kind === 'monthly' ? (when(monthly.ends_at) || null) : kind === 'trial' ? trialEnds : null,
+    until: kind === 'monthly' ? (when(monthly.ends_at) || null)
+      : kind === 'openrocket' && !openrocketOnce ? (when(openrocketMonthly.ends_at) || null)
+        : kind === 'trial' ? trialEnds : null,
     trialEnds: free ? null : trialEnds,
     groupId: kind === 'group' ? group.id : null,
   };
+}
+
+/** Their running subscription of `kind` (the one paid furthest ahead), or null. */
+function liveSubscription(purchases, kind) {
+  return purchases.filter((p) => p.kind === kind && LIVE.has(p.status))
+    .sort((a, b) => (when(b.ends_at) || 0) - (when(a.ends_at) || 0))[0] ?? null;
 }
 
 /**
@@ -431,22 +447,33 @@ async function upsertPurchase(db, paddleId, fields, at = null, { restore = false
   return db.Purchase.update(keep.id, next);
 }
 
+const planOfItem = (it) => (PLANS.has(it?.price?.custom_data?.plan) ? it.price.custom_data.plan : null);
+/** Which monthly plan a subscription or one of its payments is for, by its price; null if not known. */
+const monthlyPlanOf = (entity) => (entity?.items ?? []).map(planOfItem).find((p) => RECURRING.has(p))
+  ?? (RECURRING.has(entity?.custom_data?.plan) ? entity.custom_data.plan : null);
+
 async function applySubscription(ctx, sub) {
   if (!sub?.id) return 'empty';
   const user = await buyerOf(ctx, sub);
   if (!user) return 'unknown buyer';
-  await upsertPurchase(ctx.db, sub.id, {
-    kind: 'monthly',
+  // Its plan by its price; news without one keeps the plan already known (the monthly plan, which
+  // was the only one before the OpenRocket monthly plan).
+  const kind = monthlyPlanOf(sub)
+    ?? (await ctx.db.Purchase.filter({ paddle_id: sub.id })).find((p) => p.paddle_id === sub.id && RECURRING.has(p.kind))?.kind
+    ?? 'monthly';
+  const fields = {
+    kind,
     user_id: user,
     customer: sub.customer_id ?? null,
     status: String(sub.status ?? ''),
     ends_at: sub.current_billing_period?.ends_at ?? sub.canceled_at ?? null,
     cancel_at: sub.scheduled_change?.action === 'cancel' ? sub.scheduled_change.effective_at : null,
-  }, sub.updated_at ?? null);
+  };
+  await upsertPurchase(ctx.db, sub.id, fields, sub.updated_at ?? null);
+  // Everything, monthly: their OpenRocket monthly plan stops at the end of the month paid for.
+  if (kind === 'monthly' && LIVE.has(fields.status) && !fields.cancel_at) await endMonthly(ctx, user, ['openrocketMonthly']);
   return 'ok';
 }
-
-const planOfItem = (it) => (PLANS.has(it?.price?.custom_data?.plan) ? it.price.custom_data.plan : null);
 
 /** A paid transaction: a one-time plan bought, or a monthly payment. 'pending' if its subscription is still being made. */
 async function applyTransaction(ctx, txn) {
@@ -461,14 +488,14 @@ async function applyTransaction(ctx, txn) {
     const sub = paddle ? await paddle.get(`/subscriptions/${txn.subscription_id}`).catch(() => null) : null;
     if (sub) return applySubscription(ctx, { ...sub, custom_data: { user_id: user, ...(sub.custom_data ?? {}) } });
     await upsertPurchase(db, txn.subscription_id, {
-      kind: 'monthly', user_id: user, customer: txn.customer_id ?? null, status: 'active', ends_at: txn.billing_period?.ends_at ?? null, cancel_at: null,
+      kind: monthlyPlanOf(txn) ?? 'monthly', user_id: user, customer: txn.customer_id ?? null, status: 'active', ends_at: txn.billing_period?.ends_at ?? null, cancel_at: null,
     });
     return 'ok';
   }
   const item = (txn.items ?? []).find((it) => planOfItem(it));
   const plan = item ? planOfItem(item) : PLANS.has(txn.custom_data?.plan) ? txn.custom_data.plan : null;
-  // Paid for the monthly plan, but Paddle has not made the subscription yet (it does in moments).
-  if (plan === 'monthly') return 'pending';
+  // Paid for a monthly plan, but Paddle has not made the subscription yet (it does in moments).
+  if (RECURRING.has(plan)) return 'pending';
   if (!ONE_TIME.has(plan)) return 'not ours';
   const quantity = Math.max(1, Math.floor(Number(item?.quantity) || 1));
   await upsertPurchase(db, txn.id, {
@@ -479,15 +506,19 @@ async function applyTransaction(ctx, txn) {
     seats: plan === 'group' ? GROUP_SIZE * quantity : plan === 'seat' ? quantity : 0,
   });
   if (plan === 'group' || plan === 'seat') await groupChanged(ctx, user);
-  if (plan === 'lifetime') await endMonthly(ctx, user);
+  if (plan === 'lifetime') await endMonthly(ctx, user, ['monthly', 'openrocketMonthly']);
+  if (plan === 'openrocket') await endMonthly(ctx, user, ['openrocketMonthly']);
   return 'ok';
 }
 
-/** Bought a plan for good while paying monthly: the monthly plan stops at the end of the month paid for. */
-async function endMonthly(ctx, user) {
+/**
+ * Bought a plan that covers a monthly plan of theirs (`kinds`): that monthly plan stops at the end
+ * of the month paid for.
+ */
+async function endMonthly(ctx, user, kinds) {
   if (!ctx.paddle) return;
   const running = (await ctx.db.Purchase.filter({ user_id: user }))
-    .filter((p) => p.user_id === user && p.kind === 'monthly' && LIVE.has(p.status) && !p.cancel_at);
+    .filter((p) => p.user_id === user && kinds.includes(p.kind) && LIVE.has(p.status) && !p.cancel_at);
   for (const p of running) {
     try {
       const sub = await ctx.paddle.post(`/subscriptions/${p.paddle_id}/cancel`, { effective_from: 'next_billing_period' });
@@ -500,7 +531,7 @@ async function endMonthly(ctx, user) {
 
 /**
  * A refund or chargeback: a one-time plan refunded in full, or charged back, is taken away (and
- * given back if the chargeback is reversed). A monthly payment refunded in full cancels the monthly
+ * given back if the chargeback is reversed). A monthly payment refunded in full cancels its monthly
  * plan at once (the Refund Policy, refunds.html); its own events then say it has ended.
  */
 async function applyAdjustment(ctx, adj) {
@@ -602,7 +633,8 @@ export function cleanMembers(list, ownerEmail) {
 // ------------------------------------------------------------------ the billing function
 
 /**
- * The signed-in person's plan: status, checkout, sync, members, cancel, resume, portal.
+ * The signed-in person's plan: status, checkout, sync, members, cancel and resume (a monthly plan:
+ * `plan`, monthly if not said), portal.
  * ctx = { db (service role), s (sealer), me: { id, email, name, created, role }, paddle (or null
  * while payments are not set up), paddleToken (Paddle.js's client-side token) }.
  */
@@ -634,13 +666,17 @@ export async function billingApi(ctx, body) {
       if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_EXTRA_AT_ONCE) fail(400, `Choose how many people to add: 1 to ${MAX_EXTRA_AT_ONCE}.`);
       const { access, purchases } = await loadAccess(db, user, { key: await ctx.s.lookupKey(me.email) });
       const forGood = ['admin', 'domain', 'early', 'lifetime'].includes(access.kind);
-      const monthly = purchases.some((p) => p.kind === 'monthly' && LIVE.has(p.status));
+      const monthly = Boolean(liveSubscription(purchases, 'monthly'));
+      const openrocketMonthly = Boolean(liveSubscription(purchases, 'openrocketMonthly'));
+      const openrocketOnce = purchases.some((p) => p.kind === 'openrocket' && p.status === 'completed');
       const group = await owned();
       if (plan === 'monthly' && forGood) fail(409, 'You already have Rocket in Cloud for good.');
       if (plan === 'monthly' && monthly) fail(409, 'You already have the monthly plan.');
       if (plan === 'lifetime' && forGood) fail(409, 'You already have Rocket in Cloud for good.');
-      if (plan === 'openrocket' && (forGood || monthly || access.kind === 'group')) fail(409, 'Your plan already includes OpenRocket.');
-      if (plan === 'openrocket' && access.openrocket) fail(409, 'You already have the OpenRocket plan.');
+      if ((plan === 'openrocket' || plan === 'openrocketMonthly') && (forGood || monthly || access.kind === 'group')) fail(409, 'Your plan already includes OpenRocket.');
+      if (plan === 'openrocket' && openrocketOnce) fail(409, 'You already have the OpenRocket plan.');
+      if (plan === 'openrocketMonthly' && openrocketOnce) fail(409, 'You already have OpenRocket for good.');
+      if (plan === 'openrocketMonthly' && openrocketMonthly) fail(409, 'You already have the OpenRocket monthly plan.');
       if (plan === 'group' && (Number(group?.seats) || 0) > 0) fail(409, 'You already have a group. Add places to it instead.');
       if (plan === 'seat' && !((Number(group?.seats) || 0) > 0)) fail(409, 'Buy the group plan first.');
       if (plan === 'seat' && group.seats + quantity > MAX_PLACES) fail(400, `A group can have up to ${MAX_PLACES} people.`);
@@ -681,11 +717,11 @@ export async function billingApi(ctx, body) {
     }
     case 'cancel':
     case 'resume': {
+      // `plan`: which monthly plan (the monthly plan if not said).
+      const kind = body.plan === 'openrocketMonthly' ? 'openrocketMonthly' : 'monthly';
       const p = paddle();
-      const sub = (await db.Purchase.filter({ user_id: me.id }))
-        .filter((x) => x.user_id === me.id && x.kind === 'monthly' && LIVE.has(x.status))
-        .sort((a, b) => (when(b.ends_at) || 0) - (when(a.ends_at) || 0))[0];
-      if (!sub) fail(404, 'You have no monthly plan.');
+      const sub = liveSubscription((await db.Purchase.filter({ user_id: me.id })).filter((x) => x.user_id === me.id), kind);
+      if (!sub) fail(404, kind === 'monthly' ? 'You have no monthly plan.' : 'You have no OpenRocket monthly plan.');
       const next = await viaPaddle(() => (body.action === 'cancel'
         ? p.post(`/subscriptions/${sub.paddle_id}/cancel`, { effective_from: 'next_billing_period' })
         : p.patch(`/subscriptions/${sub.paddle_id}`, { scheduled_change: null })));
@@ -698,7 +734,7 @@ export async function billingApi(ctx, body) {
       const [account] = (await db.Account.filter({ user_id: me.id })).filter((a) => a.user_id === me.id && a.customer);
       if (!account) fail(404, 'You have not bought anything yet.');
       const subs = (await db.Purchase.filter({ user_id: me.id }))
-        .filter((x) => x.user_id === me.id && x.kind === 'monthly' && LIVE.has(x.status)).map((x) => x.paddle_id);
+        .filter((x) => x.user_id === me.id && RECURRING.has(x.kind) && LIVE.has(x.status)).map((x) => x.paddle_id);
       const session = await viaPaddle(() => p.post(`/customers/${account.customer}/portal-sessions`, subs.length ? { subscription_ids: subs } : {}));
       return { url: session?.urls?.general?.overview ?? null };
     }
@@ -716,7 +752,7 @@ async function statusOf(ctx, user, { refresh = true } = {}) {
   let loaded = await loadAccess(db, user, { key });
   // A monthly plan past the month paid for, still running here: a webhook was missed. Ask Paddle.
   if (refresh && ctx.paddle) {
-    const stale = loaded.purchases.filter((p) => p.kind === 'monthly' && LIVE.has(p.status) && when(p.ends_at) < Date.now() - 3600_000);
+    const stale = loaded.purchases.filter((p) => RECURRING.has(p.kind) && LIVE.has(p.status) && when(p.ends_at) < Date.now() - 3600_000);
     for (const p of stale) {
       const sub = await ctx.paddle.get(`/subscriptions/${p.paddle_id}`).catch(() => null);
       if (sub) await applySubscription(ctx, { ...sub, custom_data: { user_id: me.id, ...(sub.custom_data ?? {}) } });
@@ -724,8 +760,7 @@ async function statusOf(ctx, user, { refresh = true } = {}) {
     if (stale.length) loaded = await loadAccess(db, user, { key });
   }
   const { access, purchases, groups } = loaded;
-  const monthly = purchases.filter((p) => p.kind === 'monthly' && LIVE.has(p.status))
-    .sort((a, b) => (when(b.ends_at) || 0) - (when(a.ends_at) || 0))[0] ?? null;
+  const subscription = (p) => (p ? { status: p.status, endsAt: p.ends_at ? iso(when(p.ends_at)) : null, cancelAt: p.cancel_at ? iso(when(p.cancel_at)) : null } : null);
   const mine = oldest((await db.Group.filter({ owner_id: me.id })).filter((g) => g.owner_id === me.id));
   let group = null;
   if (mine) {
@@ -741,9 +776,11 @@ async function statusOf(ctx, user, { refresh = true } = {}) {
   }
   return {
     access: { ...access, until: iso(access.until), trialEnds: iso(access.trialEnds) },
-    monthly: monthly ? { status: monthly.status, endsAt: monthly.ends_at ? iso(when(monthly.ends_at)) : null, cancelAt: monthly.cancel_at ? iso(when(monthly.cancel_at)) : null } : null,
+    monthly: subscription(liveSubscription(purchases, 'monthly')),
+    openrocketMonthly: subscription(liveSubscription(purchases, 'openrocketMonthly')),
     lifetime: purchases.some((p) => p.kind === 'lifetime' && p.status === 'completed'),
-    openrocket: access.openrocket,
+    // The OpenRocket plan bought once (for good); the monthly one is openrocketMonthly.
+    openrocket: purchases.some((p) => p.kind === 'openrocket' && p.status === 'completed'),
     group,
     memberOf,
     bought: purchases.some((p) => p.status === 'completed' || LIVE.has(p.status)),

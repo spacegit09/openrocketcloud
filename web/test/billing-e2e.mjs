@@ -205,12 +205,13 @@ try {
     const page = await open('/');
     await page.waitForSelector('#pricing', { visible: true });
     const t = await text(page, '#pricing');
-    for (const p of [/Monthly/i, /US\$1/, /a month/, /Individual/i, /US\$5/, /Group/i, /US\$10/, /you and 9 others/, /US\$3 for each extra person/, /free week/i, /Paddle/]) assert.match(t, p);
+    for (const p of [/Monthly/i, /US\$1/, /a month/, /US\$0\.70/, /OpenRocket/, /Individual/i, /US\$5/, /Group/i, /US\$10/, /you and 9 others/, /US\$3 for each extra person/, /free week/i, /Paddle/]) assert.match(t, p);
     assert.ok(await page.$('.t-links a[href="#pricing"]'));
     // Each plan can be bought at once, skipping the free week: sign-in, then that plan's checkout.
     assert.match(t, /skip the free week/);
     const buyNow = await page.$$eval('#pricing .t-buy', (els) => els.map((e) => [e.textContent.trim(), e.dataset.signinTo]));
-    assert.deepEqual(buyNow, ['openrocket', 'monthly', 'lifetime', 'group'].map((p) => ['Buy now', `/account.html?buy=${p}`]));
+    assert.deepEqual(buyNow, [['US$0.70 a month', 'openrocketMonthly'], ['US$1 once', 'openrocket'], ...['monthly', 'lifetime', 'group'].map((p) => ['Buy now', p])]
+      .map(([label, p]) => [label, `/account.html?buy=${p}`]));
     assert.doesNotMatch(t, /Until payments begin/);
     await page.evaluate(() => document.querySelector('#pricing').scrollIntoView());
     await sleep(900);
@@ -235,7 +236,7 @@ try {
     await waitText(page, '#now', /Or buy a plan now: it starts at once/);
     assert.ok(await page.$('#now button.primary'), 'Buy a plan now on the free week card');
     const cards = await page.$$eval('.plan-card', (els) => els.map((e) => e.dataset.plan));
-    assert.deepEqual(cards, ['openrocket', 'monthly', 'lifetime', 'group']);
+    assert.deepEqual(cards, ['openrocketMonthly', 'openrocket', 'monthly', 'lifetime', 'group']);
     await shot(page, 'account-trial', true);
     await page.close();
   });
@@ -326,6 +327,52 @@ try {
       if (path === '/motor.html') await shot(page, 'motor-openrocket-only');
       await page.close();
     }
+  });
+
+  await check('OpenRocket monthly: bought in the checkout, OpenRocket only, cancelled, kept; switching to Monthly stops it', async () => {
+    const orla = await person('orla@gmail.com', { name: 'Orla Monthly' });
+    await call('billing', orla, { action: 'status' });
+    await endTrial('orla@gmail.com');
+    const page = await open('/account.html', 'orla@gmail.com');
+    await waitText(page, '.plan-card[data-plan=openrocketMonthly] button', /Buy for US\$0\.70/);
+    assert.match(await text(page, '.plan-card[data-plan=openrocketMonthly]'), /a month[\s\S]*Without the Launch Planner[\s\S]*Cancel at any time/);
+    await clickText(page, '.plan-card[data-plan=openrocketMonthly] button', /Buy/);
+    await pay(page);
+    await waitText(page, '#now', /OpenRocket monthly plan/);
+    await waitText(page, '#now', /US\$0\.70 a month\. Renews on/);
+    await waitText(page, '.plan-card[data-plan=openrocketMonthly]', /Your plan/);
+    await waitText(page, '.plan-card[data-plan=openrocket] button', /Switch for US\$1/);
+    await waitText(page, '.plan-card[data-plan=monthly]', /OpenRocket monthly plan then stops/);
+    await page.evaluate(() => window.Paddle.Checkout.close());
+    await shot(page, 'account-openrocket-monthly', true);
+    // OpenRocket only.
+    assert.equal((await call('designs', orla, { action: 'create', name: 'Orla I' })).status, 200);
+    assert.equal((await call('flights', orla, { action: 'create', name: 'x' })).json.code, 'plan_upgrade');
+    // Cancelled, then kept.
+    await clickText(page, '#now button', /Cancel plan/);
+    await page.waitForSelector('dialog[open] footer button.primary');
+    assert.match(await text(page, 'dialog[open]'), /Cancel your OpenRocket monthly plan\?/);
+    await page.click('dialog[open] footer button.primary');
+    await waitText(page, '#now', /Cancelled: it ends on/);
+    await waitText(page, '.plan-card[data-plan=openrocketMonthly]', /Yours until/);
+    await clickText(page, '#now button', /Keep my plan/);
+    await waitText(page, '#now', /Renews on/);
+    await page.close();
+    const planner = await open('/planner.html', 'orla@gmail.com');
+    await planner.waitForSelector('dialog.plan-wall-dialog[open]');
+    await waitText(planner, 'dialog.plan-wall-dialog', /Not part of your plan/);
+    await planner.close();
+    // Switched to Monthly (everything): the OpenRocket monthly plan stops at the end of its month.
+    const again = await open('/account.html', 'orla@gmail.com');
+    await waitText(again, '.plan-card[data-plan=monthly] button', /Switch for US\$1/);
+    await clickText(again, '.plan-card[data-plan=monthly] button', /Switch for US\$1/);
+    await pay(again);
+    await waitText(again, '#now', /Everything in Rocket in Cloud, for US\$1 a month/);
+    await waitText(again, '#now', /Cancelled: it ends on .*You don’t need it any more/);
+    await again.evaluate(() => window.Paddle.Checkout.close());
+    assert.deepEqual(await again.$$eval('.plan-card', (els) => els.map((e) => e.dataset.plan)), ['monthly', 'lifetime', 'group']);
+    await shot(again, 'account-openrocket-monthly-switched', true);
+    await again.close();
   });
 
   await check('free week over: the dashboard says so, keeps downloads, and the plans notice stops the rest', async () => {

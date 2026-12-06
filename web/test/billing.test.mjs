@@ -503,6 +503,124 @@ test('openrocket: OpenRocket only once the free week is over, not the Launch Pla
   assert.deepEqual([st.access.kind, st.openrocket], ['none', false]);
 });
 
+test('openrocketMonthly: OpenRocket only, US$0.70 a month; renewed, cancelled, kept; a plan that covers it stops it', async () => {
+  const { db, fp, prices, person, deliver } = setup();
+  const upgrade = (e) => e instanceof BillingError && e.status === 402 && e.code === 'plan_upgrade';
+  const ivy = await person('ivy@example.com');
+  await ivy.endTrial();
+  const { transactionId } = await ivy.billing({ action: 'checkout', plan: 'openrocketMonthly' });
+  const txn = fp.transactions.get(transactionId);
+  assert.equal(txn.items[0].price.id, prices.openrocketMonthly.id);
+  assert.equal(txn.items[0].price.unit_price.amount, '70');
+  assert.deepEqual(txn.custom_data, { user_id: ivy.id, plan: 'openrocketMonthly' });
+  // Paid, but Paddle is still making the subscription.
+  const paid = fp.pay(transactionId, { upTo: 'paid' });
+  const mid = await ivy.billing({ action: 'sync', transactionId });
+  assert.deepEqual([mid.pending, mid.access.kind], [true, 'none']);
+  const rest = fp.pay(transactionId);
+  let st = await ivy.billing({ action: 'sync', transactionId });
+  const sub = [...fp.subscriptions.values()][0];
+  assert.equal(st.pending, false);
+  assert.deepEqual([st.access.kind, st.access.ok, st.access.full, st.access.openrocket], ['openrocket', true, false, true]);
+  assert.equal(st.access.until, sub.current_billing_period.ends_at);
+  assert.deepEqual(st.openrocketMonthly, { status: 'active', endsAt: sub.current_billing_period.ends_at, cancelAt: null });
+  assert.deepEqual([st.monthly, st.openrocket], [null, false]);
+  // Paddle's events, each twice, in any order: one record, of this plan.
+  await deliver(shuffled([...paid, ...rest, ...paid, ...rest]));
+  const records = await db.Purchase.filter({ user_id: ivy.id });
+  assert.deepEqual(records.map((r) => [r.paddle_id, r.kind, r.status]), [[sub.id, 'openrocketMonthly', 'active']]);
+  await ivy.gate('create');
+  await assert.rejects(ivy.gateFull('create'), upgrade);
+  const seen = await ivy.actor();
+  assert.deepEqual([seen.kind, seen.ok, seen.full], ['openrocket', true, false]);
+  await assert.rejects(ivy.billing({ action: 'checkout', plan: 'openrocketMonthly' }), refused(409, /already have the OpenRocket monthly/));
+  // News of it without its price (no items) keeps its plan.
+  const bare = structuredClone(rest.find((e) => e.event_type === 'subscription.activated'));
+  delete bare.data.items;
+  bare.data.updated_at = fp.subscriptions.get(sub.id).updated_at; // as new as the latest news
+  bare.data.status = 'past_due';
+  await deliver([bare]);
+  const [after] = await db.Purchase.filter({ paddle_id: sub.id });
+  assert.deepEqual([after.kind, after.status], ['openrocketMonthly', 'past_due']);
+  assert.equal((await ivy.status()).openrocketMonthly.status, 'past_due');
+
+  // A month later it renews.
+  await deliver(fp.renew(sub.id));
+  assert.equal((await ivy.status()).access.until, fp.subscriptions.get(sub.id).current_billing_period.ends_at);
+  // Cancelled and kept, by naming it; the monthly plan (everything) is not theirs to cancel.
+  await assert.rejects(ivy.billing({ action: 'cancel' }), refused(404, /no monthly plan/));
+  const cancelled = await ivy.billing({ action: 'cancel', plan: 'openrocketMonthly' });
+  assert.equal(cancelled.openrocketMonthly.cancelAt, fp.subscriptions.get(sub.id).current_billing_period.ends_at);
+  assert.equal(cancelled.access.kind, 'openrocket');
+  const kept = await ivy.billing({ action: 'resume', plan: 'openrocketMonthly' });
+  assert.equal(kept.openrocketMonthly.cancelAt, null);
+  await deliver(fp.takeEvents());
+  const { url } = await ivy.billing({ action: 'portal' });
+  assert.match(url, /^https:\/\/sandbox-customer-portal\.paddle\.com\//);
+  assert.deepEqual(fp.calls.at(-1).body, { subscription_ids: [sub.id] });
+
+  // Everything, monthly: at once; the OpenRocket monthly plan stops at the end of its month.
+  await deliver((await ivy.buy('monthly')).events);
+  st = await ivy.status();
+  assert.deepEqual([st.access.kind, st.access.full], ['monthly', true]);
+  await ivy.gateFull('create');
+  assert.equal(st.openrocketMonthly.cancelAt, fp.subscriptions.get(sub.id).current_billing_period.ends_at);
+  assert.equal(fp.subscriptions.get(sub.id).scheduled_change?.action, 'cancel');
+  await deliver(fp.takeEvents());
+  await deliver(fp.renew(sub.id));
+  st = await ivy.status();
+  assert.deepEqual([st.access.kind, st.openrocketMonthly], ['monthly', null]);
+  assert.equal(st.monthly.status, 'active');
+
+  // Paying monthly, then OpenRocket once: switched, and it cannot be bought monthly again.
+  const joon = await person('joon@example.com');
+  await joon.endTrial();
+  await deliver((await joon.buy('openrocketMonthly')).events);
+  const joonSub = [...fp.subscriptions.values()].find((x) => x.custom_data?.user_id === joon.id);
+  await deliver((await joon.buy('openrocket')).events);
+  st = await joon.status();
+  assert.deepEqual([st.access.kind, st.openrocket, st.access.until], ['openrocket', true, null]);
+  assert.equal(st.openrocketMonthly.cancelAt, joonSub.current_billing_period.ends_at);
+  await assert.rejects(joon.billing({ action: 'checkout', plan: 'openrocketMonthly' }), refused(409, /OpenRocket for good/));
+  await assert.rejects(joon.billing({ action: 'checkout', plan: 'openrocket' }), refused(409, /already have the OpenRocket plan/));
+
+  // The Individual plan stops it too.
+  const kai = await person('kai@example.com');
+  await kai.endTrial();
+  await deliver((await kai.buy('openrocketMonthly')).events);
+  await deliver((await kai.buy('lifetime')).events);
+  st = await kai.status();
+  assert.equal(st.access.kind, 'lifetime');
+  assert.ok(st.openrocketMonthly.cancelAt);
+
+  // Not for someone whose plan already includes it.
+  const sora = await person('sora@example.com');
+  await sora.endTrial();
+  await deliver((await sora.buy('monthly')).events);
+  await assert.rejects(sora.billing({ action: 'checkout', plan: 'openrocketMonthly' }), refused(409, /already includes OpenRocket/));
+  const early = await person('early@example.com', { created: new Date(FREE_BEFORE - DAY).toISOString() });
+  await assert.rejects(early.billing({ action: 'checkout', plan: 'openrocketMonthly' }), refused(409, /already includes OpenRocket/));
+
+  // Bought during the free week: everything until the week ends, then OpenRocket.
+  const lee = await person('lee@example.com');
+  await deliver((await lee.buy('openrocketMonthly')).events);
+  st = await lee.status();
+  assert.deepEqual([st.access.kind, st.access.full, st.openrocketMonthly.status], ['trial', true, 'active']);
+  await lee.endTrial();
+  assert.deepEqual([(await lee.status()).access.kind, (await lee.status()).access.full], ['openrocket', false]);
+
+  // A payment refunded in full ends it at once.
+  const max = await person('max@example.com');
+  await max.endTrial();
+  const bought = await max.buy('openrocketMonthly');
+  await deliver(bought.events);
+  await deliver(fp.refund(bought.transactionId));
+  await deliver(fp.takeEvents());
+  st = await max.status();
+  assert.deepEqual([st.access.kind, st.openrocketMonthly], ['none', null]);
+  await assert.rejects(max.gate('create'), (e) => e.status === 402 && e.code === 'plan_required');
+});
+
 test('group: the buyer names 9 people, with or without accounts; more places; changes; refunds', async () => {
   const { db, s, fp, person, deliver } = setup();
   const teacher = await person('teacher@school.org', { name: 'Ms Park' });
@@ -728,6 +846,7 @@ test('scripts/paddle-setup.mjs makes the product, prices, payment link, webhook 
     group: ['1000', 'USD', null, 1, 'external'],
     seat: ['300', 'USD', null, 100, 'external'],
     openrocket: ['100', 'USD', null, 1, 'external'],
+    openrocketMonthly: ['70', 'USD', 'month', 1, 'external'],
   });
   assert.equal(fp.settings.default_url, 'https://rocketincloud.com/account.html');
   const [hook] = fp.notifications.values();
