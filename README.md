@@ -587,7 +587,8 @@ docker run --rm -v openrocket-cloud_orcloud-data:/data -v "$PWD":/backup alpine 
   you type. **Pick on map** sets the location on the Launch Planner's satellite map: search for a
   place (Esri's geocoding) or use your location, then click where you launched; the coordinates go
   into the field, after the place's name if one is there. **Flight data**: choose what your data has (time first, then altitude, velocity,
-  acceleration and custom columns of your own, each in its unit), and the logbook shows the exact
+  acceleration, gyro rotation rates (X, Y, Z), tilt and roll angles, and custom columns of your
+  own, each in its unit), and the logbook shows the exact
   column order, an example and a CSV template; paste the text or open a CSV file, and every
   mistake is listed by line (a wrong number of values, a decimal comma, a value that is not a
   number, time going backwards) before anything is saved. It also brings in a design's OpenRocket
@@ -604,6 +605,51 @@ docker run --rm -v openrocket-cloud_orcloud-data:/data -v "$PWD":/backup alpine 
   data, graphs, photos) through the browser's *Save as PDF*, so every language's text prints.
   `web/test/logbook.test.mjs` and `logbook-api.test.mjs` check the format and its parser, the
   imports (against OpenRocket's own example), the graphs and the access rules.
+- **Flight video** (Logbook; *Make a flight video* on any of its videos): the flight's data drawn
+  over the video in time with it, and an MP4 of it made in the browser. The video is not uploaded
+  anywhere to be made; it is downloaded once from the logbook's private file.
+  - **Lining up the clocks.** The video and the data each get a *liftoff*:
+    - **In the data**, liftoff is found where the acceleration leaves its value on the pad (else
+      the velocity, else the altitude). A simulation's liftoff is its start. You can type your
+      own instead.
+    - **In the video**, liftoff is heard or seen. *Listen for the motor* reads the video's sound
+      and offers where a loud, lasting sound begins: the motor lighting, not the countdown's
+      beeps, a clap or a voice. Give the camera's distance from the pad, and the sound's delay
+      (343 m/s) is taken off. Or step frame by frame (← →, Shift for a second) to the first frame
+      with flame and press *Liftoff is here*.
+    - **Checking it.** A strip under the video shows the sound and the data where the sync puts
+      them, with the flight's events marked. Drag it to nudge the sync.
+    - **Slow-motion videos.** Choose the video's speed (×2, ×4, ×8), or *Set by a second moment*:
+      mark burnout, apogee, ejection or landing in the video too, and the speed is worked out from
+      the two moments.
+    - **Other data sets** (OpenRocket, the planner, a second altimeter) are lined up at liftoff
+      unless you turn that off.
+  - **Gauges and graphs** are dragged into place on the video. The kinds are numbers, gauges,
+    bars, graphs (the whole flight, the video's part, or the last 10 s), a flight clock
+    (T+ 0:03.2, with the events as they happen) and **Prediction vs reality**. Prediction vs
+    reality draws a measured column against OpenRocket's or the Launch Planner's prediction of the
+    same quantity, with the difference.
+  - **Orientation** (a 3D rocket, its tilt and spin) comes from gyro rates or from angles:
+    - **Gyro rates** are integrated from the pad, with their drift (their reading on the pad)
+      taken off. Choose which gyro runs along the rocket and which way it points; it is guessed
+      from the names, from the accelerometer axis that read 1 g on the pad, or from the one that
+      spun. Give the rail's angle from vertical too.
+    - **Angles** are a flight computer's tilt, heading and roll, or OpenRocket's *Vertical
+      orientation (zenith)*.
+  - **Export** makes an MP4 (H.264, else H.265, VP9 or AV1, whichever the browser can encode) of a
+    chosen part of the video at up to 4K. The sound is kept where the browser can encode AAC or
+    Opus. Videos are turned upright by their rotation, and the MP4 is downloaded or added to the
+    logbook.
+  - **Browser support.** It needs WebCodecs: a recent Chrome, Edge, Safari or Firefox. The video
+    work uses [Mediabunny](https://mediabunny.dev) (MPL-2.0). The overlay's text is set in
+    [Inter](https://rsms.me/inter/) (OFL-1.1), bundled, so an MP4 looks the same made on any
+    computer.
+  - **Saving and sharing.** The settings are kept with the video, so everyone the logbook is
+    shared with sees the same flight video. Viewers can make the MP4 but not change the settings.
+  - **Tests.** `web/test/flight-video.test.mjs` checks the event finding (accelerometers upside
+    down, data in ms, logged from mid-flight, a rocket left in a tree), the clock, the orientation
+    and the sound detection. `web/test/flight-video-e2e.mjs` makes real MP4s from ffmpeg-made test
+    videos in a browser.
 - **Files**: anything you save or export inside OpenRocket (simulation CSV, PDF reports, RockSim
   or 3D exports, Save As) appears under the folder button, ready to download.
   In the browser version they download straight to your computer, once each, under the name you

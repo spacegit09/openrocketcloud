@@ -19,7 +19,7 @@ import { roleIn } from './sealed.js';
 
 const NOT_FOUND = 'Logbook not found. It may have been deleted, or it is not shared with you.';
 const DETAILS = ['date', 'time', 'location', 'rocket', 'motor', 'weather', 'outcome'];
-const QUANTITIES = new Set(['altitude', 'velocity', 'acceleration', 'custom']);
+const QUANTITIES = new Set(['altitude', 'velocity', 'acceleration', 'rate', 'angle', 'custom']);
 const SOURCES = new Set(['entered', 'openrocket', 'planner']);
 const MAX_TEXT = 20_000;
 const MAX_DATASETS = 20;
@@ -29,6 +29,10 @@ const MAX_DATA_CHARS = 3_000_000; // a data set, sealed (compressed)
 const MAX_MEDIA = 50;
 const MAX_PREVIEW_CHARS = 300_000;
 const MAX_THUMB_CHARS = 16_000;
+const MAX_FLIGHT_CHARS = 12_000; // a video's flight video settings, as JSON
+const WIDGETS = new Set(['clock', 'readout', 'gauge', 'bar', 'graph', 'compare', 'attitude']);
+const EVENTS = new Set(['burnout', 'apogee', 'ejection', 'landing']);
+const RATE_UNITS = new Set(['deg/s', 'rad/s', 'rpm', 'rev/s']);
 
 const str = (v, max) => String(v ?? '').slice(0, max);
 const newId = () => newRoom().slice(0, 12);
@@ -98,6 +102,78 @@ function cleanMedia(m) {
     },
     preview,
   };
+}
+
+/**
+ * A video's flight video settings (src/logbook/flight-video.js), checked: how its clock meets the
+ * data's (liftoff in each, the video's speed or a second moment), the gyros' axes, the gauges and
+ * graphs drawn over it, and the part and size of the MP4. Null clears them.
+ */
+export function cleanFlight(f) {
+  if (f == null) return null;
+  if (typeof f !== 'object' || Array.isArray(f)) fail(400, 'Unknown flight video settings.');
+  const num = (v, lo, hi, d = null) => (v === null || v === '' || !Number.isFinite(Number(v)) ? d : Math.min(hi, Math.max(lo, Number(v))));
+  const int = (v, lo, hi, d) => Math.round(num(v, lo, hi, d));
+  const id = (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : null);
+  const key = (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,40}:(\d{1,2}|tilt|gyro-tilt|gyro-spin)$/.test(v) ? v : null);
+  const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  const sync = obj(f.sync);
+  const second = sync.second && typeof sync.second === 'object' ? obj(sync.second) : null;
+  const out = {
+    v: 1,
+    ref: id(f.ref),
+    sync: {
+      video: num(sync.video, 0, 86_400),
+      flight: num(sync.flight, -1e6, 1e6),
+      speed: Number(sync.speed) > 0 ? num(sync.speed, 0.01, 100, 1) : 1,
+      second: second ? { event: EVENTS.has(second.event) ? second.event : 'apogee', video: num(second.video, 0, 86_400), flight: num(second.flight, -1e6, 1e6) } : null,
+    },
+    distance: num(f.distance, 0, 20_000, 0),
+    align: f.align !== false,
+    units: f.units === 'imperial' ? 'imperial' : 'metric',
+    gyro: {},
+    angles: {},
+    widgets: [],
+    trim: { start: num(obj(f.trim).start, 0, 86_400), end: num(obj(f.trim).end, 0, 86_400) },
+    size: int(f.size, 240, 3840, 1920),
+  };
+  for (const [k, g] of Object.entries(obj(f.gyro)).slice(0, 20)) {
+    if (!id(k) || !g || typeof g !== 'object') continue;
+    out.gyro[k] = {
+      cols: [0, 1, 2].map((i) => int(g.cols?.[i], -1, 11, -1)),
+      roll: [0, 1, 2].includes(g.roll) ? g.roll : 2,
+      nose: g.nose === -1 ? -1 : 1,
+      tilt: num(g.tilt, 0, 90, 0),
+      unit: RATE_UNITS.has(g.unit) ? g.unit : null,
+    };
+  }
+  for (const [k, a] of Object.entries(obj(f.angles)).slice(0, 20)) {
+    if (!id(k) || !a || typeof a !== 'object') continue;
+    out.angles[k] = { tilt: int(a.tilt, -1, 11, -1), heading: int(a.heading, -1, 11, -1), roll: int(a.roll, -1, 11, -1), elevation: a.elevation === true };
+  }
+  const seen = new Set();
+  for (const w of Array.isArray(f.widgets) ? f.widgets.slice(0, 24) : []) {
+    if (!w || typeof w !== 'object' || !WIDGETS.has(w.type)) continue;
+    let wid = id(w.id) ?? newId();
+    while (seen.has(wid)) wid = newId();
+    seen.add(wid);
+    out.widgets.push({
+      id: wid,
+      type: w.type,
+      x: num(w.x, 0, 1, 0.03),
+      y: num(w.y, 0, 1, 0.03),
+      size: num(w.size, 0.04, 1, null),
+      title: str(w.title, 60),
+      series: key(w.series),
+      pred: key(w.pred),
+      window: ['video', 'all', 'scroll'].includes(w.window) ? w.window : 'video',
+      src: id(w.src),
+    });
+  }
+  // A part of the video that ends before it starts: the end dropped (to the video's end).
+  if (out.trim.start != null && out.trim.end != null && out.trim.end <= out.trim.start) out.trim.end = null;
+  if (JSON.stringify(out).length > MAX_FLIGHT_CHARS) fail(413, 'These flight video settings are too large: use fewer gauges and graphs.');
+  return out;
 }
 
 /** A small curve of the first altitude column (or the first column) for the logbook's card. */
@@ -302,7 +378,13 @@ export async function logbooksApi({ db: raw, s, me, files }, body) {
       editor(role);
       const m = (meta.media ?? []).find((x) => x.id === body.mediaId);
       if (!m) fail(404, 'That photo or video is no longer in this logbook.');
-      m.caption = str(body.caption, 500);
+      if ('caption' in body) m.caption = str(body.caption, 500);
+      if ('flight' in body) {
+        if (m.kind !== 'video') fail(400, 'Only a video has flight video settings.');
+        const flight = cleanFlight(body.flight);
+        if (flight) m.flight = flight;
+        else delete m.flight;
+      }
       return after(r, meta, role);
     }
     case 'removeMedia': {

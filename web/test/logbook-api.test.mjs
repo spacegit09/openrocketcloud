@@ -85,6 +85,73 @@ test('photos and videos: recorded with previews, captions, links for everyone sh
   assert.equal((await mina({ action: 'list' }))[0].cover, null);
 });
 
+test('flight video settings: kept with a video, checked, cleared; not on photos; size-limited', async () => {
+  const { mina, joon } = setup();
+  const b = await mina({ action: 'create', title: 'Flight video' });
+  const { added: photo } = await mina({ action: 'addMedia', id: b.id, item: PHOTO });
+  const { added: vid } = await mina({ action: 'addMedia', id: b.id, item: { kind: 'video', file_uri: 'private/u1/v.mp4', name: 'launch.mp4', type: 'video/mp4' } });
+  const flight = {
+    ref: 'ds1',
+    sync: { video: 4.02, flight: 5.0, speed: 0.25, second: { event: 'apogee', video: 30, flight: 11.5 } },
+    distance: 120,
+    units: 'imperial',
+    gyro: { ds1: { cols: [3, 4, 5], roll: 1, nose: -1, tilt: 4, unit: 'deg/s' }, 'bad key!': { cols: [0, 1, 2] } },
+    angles: { ds2: { tilt: 0, heading: 1, roll: -1, elevation: true } },
+    widgets: [
+      { id: 'w1', type: 'compare', x: 0.03, y: 0.6, size: 0.36, title: 'Altitude', series: 'ds1:0', pred: 'ds2:1', window: 'all' },
+      { id: 'w1', type: 'attitude', x: 2, y: -1, size: 9, src: 'ds1' },
+      { id: 'w3', type: 'gauge', series: 'ds1:tilt' },
+      { id: 'w4', type: 'readout', series: 'ds1:gyro-spin', title: 'x'.repeat(200) },
+      { type: 'video-game', series: 'ds1:0' },
+      { id: 'w6', type: 'graph', series: '../../etc:0', pred: 'ds2:999', window: 'sideways' },
+    ],
+    trim: { start: 2, end: 9.5 },
+    size: 99999,
+    extra: 'dropped',
+  };
+  const out = await mina({ action: 'updateMedia', id: b.id, mediaId: vid, flight });
+  const f = out.media.find((m) => m.id === vid).flight;
+  assert.deepEqual(f.sync, { video: 4.02, flight: 5, speed: 0.25, second: { event: 'apogee', video: 30, flight: 11.5 } });
+  assert.deepEqual([f.ref, f.distance, f.units, f.align, f.size, f.extra], ['ds1', 120, 'imperial', true, 3840, undefined]);
+  assert.deepEqual(f.gyro, { ds1: { cols: [3, 4, 5], roll: 1, nose: -1, tilt: 4, unit: 'deg/s' } }, 'data set ids checked');
+  assert.deepEqual(f.angles, { ds2: { tilt: 0, heading: 1, roll: -1, elevation: true } });
+  assert.deepEqual(f.widgets.map((w) => w.type), ['compare', 'attitude', 'gauge', 'readout', 'graph'], 'unknown widgets dropped');
+  assert.equal(new Set(f.widgets.map((w) => w.id)).size, 5, 'ids made unique');
+  const [compare, attitude, gauge, readout, graph] = f.widgets;
+  assert.deepEqual([compare.series, compare.pred, compare.window], ['ds1:0', 'ds2:1', 'all']);
+  assert.deepEqual([attitude.x, attitude.y, attitude.size, attitude.src], [1, 0, 1, 'ds1'], 'kept on the frame');
+  assert.equal(gauge.series, 'ds1:tilt');
+  assert.equal(readout.title.length, 60);
+  assert.deepEqual([graph.series, graph.pred, graph.window], [null, null, 'video'], 'malformed series keys dropped');
+  assert.deepEqual(f.trim, { start: 2, end: 9.5 });
+  // Settings read back as saved, for everyone it is shared with.
+  await mina({ action: 'share', id: b.id, members: [{ email: 'joon@example.com', role: 'viewer' }] });
+  assert.deepEqual((await joon({ action: 'get', id: b.id })).media.find((m) => m.id === vid).flight, f);
+  await assert.rejects(joon({ action: 'updateMedia', id: b.id, mediaId: vid, flight }), refused(403), 'viewers do not keep changes');
+  // Odd values: no speed, a trim that ends first, a second moment without an event.
+  const odd = await mina({ action: 'updateMedia', id: b.id, mediaId: vid, flight: { sync: { speed: -3, second: { video: 'x' } }, trim: { start: 8, end: 3 }, align: false } });
+  const o = odd.media.find((m) => m.id === vid).flight;
+  assert.deepEqual(o.sync, { video: null, flight: null, speed: 1, second: { event: 'apogee', video: null, flight: null } });
+  assert.deepEqual(o.trim, { start: 8, end: null });
+  assert.equal(o.align, false);
+  // The caption is untouched by flight settings, and the other way round.
+  await mina({ action: 'updateMedia', id: b.id, mediaId: vid, caption: 'Liftoff' });
+  const both = (await mina({ action: 'get', id: b.id })).media.find((m) => m.id === vid);
+  assert.deepEqual([both.caption, both.flight.align], ['Liftoff', false]);
+  await assert.rejects(mina({ action: 'updateMedia', id: b.id, mediaId: photo, flight }), refused(400), 'only videos');
+  await assert.rejects(mina({ action: 'updateMedia', id: b.id, mediaId: vid, flight: [1, 2] }), refused(400));
+  // Everything at its longest (escaped titles, 40-character ids): refused, not stored.
+  const long = (c, i) => c.repeat(38) + String(i).padStart(2, '0');
+  const many = {
+    gyro: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [long('d', i), { cols: [9, 10, 11], unit: 'deg/s', tilt: 12.3456789 }])),
+    widgets: Array.from({ length: 24 }, (_, i) => ({ id: long('w', i), type: 'compare', x: 0.123456789, title: '"\\'.repeat(30), series: `${long('d', i)}:gyro-tilt`, pred: `${long('p', i)}:gyro-spin`, src: long('s', i) })),
+  };
+  await assert.rejects(mina({ action: 'updateMedia', id: b.id, mediaId: vid, flight: many }), refused(413));
+  assert.equal((await mina({ action: 'get', id: b.id })).media.find((m) => m.id === vid).flight.align, false, 'the last settings kept');
+  const cleared = await mina({ action: 'updateMedia', id: b.id, mediaId: vid, flight: null });
+  assert.equal(cleared.media.find((m) => m.id === vid).flight, undefined, 'null clears them');
+});
+
 test('sharing: editors change the contents, viewers only read, only the owner shares and deletes', async () => {
   const { mina, joon, sora } = setup();
   const b = await mina({ action: 'create', title: 'Shared' });

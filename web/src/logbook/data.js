@@ -9,6 +9,9 @@ export const QUANTITIES = {
   altitude: { label: 'Altitude', units: { m: 1, ft: 0.3048, km: 1000 }, metric: 'm', imperial: 'ft' },
   velocity: { label: 'Velocity', units: { 'm/s': 1, 'ft/s': 0.3048, 'km/h': 1 / 3.6, mph: 0.44704 }, metric: 'm/s', imperial: 'ft/s' },
   acceleration: { label: 'Acceleration', units: { 'm/s²': 1, 'ft/s²': 0.3048, g: 9.80665 }, metric: 'm/s²', imperial: 'ft/s²' },
+  // Gyros: how fast the rocket turns about one of its axes. Angles: tilt from vertical, roll and the like.
+  rate: { label: 'Rotation rate', units: { 'deg/s': Math.PI / 180, 'rad/s': 1, rpm: Math.PI / 30, 'rev/s': 2 * Math.PI }, metric: 'deg/s', imperial: 'deg/s' },
+  angle: { label: 'Angle', units: { deg: Math.PI / 180, rad: 1 }, metric: 'deg', imperial: 'deg' },
 };
 export const TIME_UNITS = { s: 1, ms: 0.001 };
 export const MAX_ROWS = 50_000;
@@ -131,7 +134,7 @@ export function summarize(ds) {
 // ------------------------------------------------------------------ OpenRocket's simulations
 
 /** OpenRocket's names for its flight data (in SI), as logbook columns. */
-const OR_TYPES = {
+export const OR_TYPES = {
   Altitude: ['altitude', 'm'],
   'Altitude above sea level': ['altitude', 'm'],
   'Vertical velocity': ['velocity', 'm/s'],
@@ -153,7 +156,14 @@ const OR_TYPES = {
   'Thrust-to-weight ratio': ['custom', ''],
   'Air temperature': ['custom', 'K'],
   'Air pressure': ['custom', 'Pa'],
-  'Angle of attack': ['custom', 'rad'],
+  'Angle of attack': ['angle', 'rad'],
+  'Roll rate': ['rate', 'rad/s'],
+  'Pitch rate': ['rate', 'rad/s'],
+  'Yaw rate': ['rate', 'rad/s'],
+  // The rocket's direction: "zenith" is its angle above the horizon (90° straight up).
+  'Vertical orientation (zenith)': ['angle', 'rad'],
+  'Lateral orientation (azimuth)': ['angle', 'rad'],
+  'Lateral direction': ['angle', 'rad'],
 };
 export const OR_DEFAULTS = ['Altitude', 'Vertical velocity', 'Vertical acceleration'];
 
@@ -357,7 +367,7 @@ export function graphGroups(datasets, system = 'metric') {
       });
     });
   }
-  const order = ['altitude', 'velocity', 'acceleration'];
+  const order = ['altitude', 'velocity', 'acceleration', 'rate', 'angle'];
   return [...groups.values()].sort((a, b) => (order.indexOf(a.key) + 1 || 99) - (order.indexOf(b.key) + 1 || 99));
 }
 
@@ -379,6 +389,8 @@ export function ticks(lo, hi, n = 5) {
 export function formatNumber(v, step = null) {
   if (!Number.isFinite(v)) return '–';
   const digits = step ? Math.max(0, Math.min(4, -Math.floor(Math.log10(step) + 1e-9))) : Math.abs(v) >= 100 ? 0 : Math.abs(v) >= 10 ? 1 : 2;
+  // A small negative number that rounds to nothing reads "0", not "-0".
+  if (Math.abs(v) < 0.5 * 10 ** -digits) v = 0;
   return v.toLocaleString('en', { maximumFractionDigits: digits, minimumFractionDigits: step ? digits : 0 });
 }
 

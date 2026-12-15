@@ -10,13 +10,16 @@
 //   dev-openrocket  Dev OpenRocket, with the OpenRocket plan (OpenRocket only)
 //   dev-ended       Dev Ended, without a plan
 // Open any page with ?access_token=<one of those> to be that person (the page remembers it until
-// another). Dev Full has one design ready, OpenRocket's "A simple model rocket".
+// another). Dev Full has one design ready, OpenRocket's "A simple model rocket", and, when ffmpeg
+// is installed, a logbook "Demo flight" with a launch video, an altimeter's data and OpenRocket's
+// simulation, to try the flight video on. Photos and videos uploaded are kept in memory too.
 //
 //   node web/scripts/dev-site.mjs
 //
-// Not here: Google sign-in, payments, the Launch Planner's forecasts (gfsWinds) and photo uploads.
+// Not here: Google sign-in, payments and the Launch Planner's forecasts (gfsWinds).
 // After changing Java (worker/bridge), run scripts/build-web-jars.sh and reload the page.
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'vite';
 import WebSocket from 'ws';
@@ -28,6 +31,7 @@ import { sealer } from '../base44/shared/sealed.js';
 import { importOrk } from '../src/lib/ork.js';
 import { readZip } from '../src/lib/zip.js';
 import { fakeDb } from '../test/fake-base44.mjs';
+import { altimeter, launchVideo, simulation } from '../test/flight-video-demo.mjs';
 import { startHub } from '../test/hub.mjs';
 
 const web = join(import.meta.dirname, '..');
@@ -50,11 +54,15 @@ setPlansStart(Date.parse('2026-11-01T00:00:00Z'));
 setCheckoutOpen(true);
 // The rooms: each design made here, for the hub (id -> { name, owner, members }).
 const rooms = new Map();
+// The files uploaded (UploadPrivateFile), by their file_uri, and their links, as Base44's signed
+// ones: served below, with ranges so that videos seek.
+const media = new Map(); // file_uri -> { body: Buffer, type }
+const files = { sign: async (uri) => (media.has(uri) ? `http://localhost:${PORT}/__media/${encodeURIComponent(uri)}` : null) };
 
 /** A backend function, as functions/*\/entry.ts runs it (shared/endpoint.ts). */
 async function call(name, user, body) {
   const me = { id: user.id, email: user.email, name: user.full_name, created: user.created_date, role: user.role };
-  const ctx = { db, s, me, paddle: null, paddleToken: null, files: { sign: async () => null } };
+  const ctx = { db, s, me, paddle: null, paddleToken: null, files };
   try {
     if (OPEN_ACTIONS[name]) await requirePlan(ctx, String(body?.action ?? ''), OPEN_ACTIONS[name], { full: FULL.has(name) });
     const json = await APIS[name](ctx, body);
@@ -104,6 +112,47 @@ const json = (res, status, body) => {
   res.setHeader('Content-Type', 'application/json');
   res.end(JSON.stringify(body));
 };
+const readRaw = (req) => new Promise((resolve, reject) => {
+  const parts = [];
+  req.on('data', (c) => parts.push(c));
+  req.on('end', () => resolve(Buffer.concat(parts)));
+  req.on('error', reject);
+});
+/** A file uploaded, from its form (multipart/form-data, as the SDK sends it), kept as Base44 keeps private files. */
+async function uploaded(req) {
+  const form = await new Response(await readRaw(req), { headers: { 'Content-Type': req.headers['content-type'] ?? '' } }).formData();
+  const file = form.get('file');
+  if (!file || typeof file === 'string') return null;
+  const uri = `private/dev/${crypto.randomUUID()}-${file.name}`;
+  media.set(uri, { body: Buffer.from(await file.arrayBuffer()), type: file.type || 'application/octet-stream' });
+  return uri;
+}
+/** A file uploaded, whole or the range asked for. */
+function serveMedia(req, res, uri) {
+  const m = media.get(uri);
+  if (!m) return json(res, 404, { error: 'No such file.' });
+  const size = m.body.length;
+  const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
+  res.setHeader('Content-Type', m.type);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  if (range && (range[1] || range[2])) {
+    const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+    const end = range[1] && range[2] ? Math.min(size - 1, Number(range[2])) : size - 1;
+    if (start >= size || start > end) {
+      res.statusCode = 416;
+      res.setHeader('Content-Range', `bytes */${size}`);
+      return res.end();
+    }
+    res.statusCode = 206;
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+    res.setHeader('Content-Length', String(end - start + 1));
+    return res.end(req.method === 'HEAD' ? undefined : m.body.subarray(start, end + 1));
+  }
+  res.statusCode = 200;
+  res.setHeader('Content-Length', String(size));
+  return res.end(req.method === 'HEAD' ? undefined : m.body);
+}
 const readBody = (req) => new Promise((resolve) => {
   let text = '';
   req.on('data', (c) => (text += c));
@@ -133,9 +182,15 @@ const backend = {
         res.setHeader('Location', url.pathname + url.search);
         return res.end();
       }
+      if (url.pathname.startsWith('/__media/')) return serveMedia(req, res, decodeURIComponent(url.pathname.slice('/__media/'.length)));
       if (!url.pathname.startsWith('/api/')) return next();
       const user = users.get(String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''));
       if (/\/entities\/User\/me$/.test(url.pathname)) return user ? json(res, 200, user) : json(res, 401, { message: 'Not signed in.' });
+      if (/\/integration-endpoints\/Core\/UploadPrivateFile$/.test(url.pathname)) {
+        if (!user) return json(res, 401, { error: 'Not signed in.' });
+        const uri = await uploaded(req).catch(() => null);
+        return uri ? json(res, 200, { file_uri: uri }) : json(res, 400, { error: 'No file.' });
+      }
       const fn = url.pathname.match(/\/functions\/(\w+)$/)?.[1];
       if (fn && APIS[fn]) {
         if (!user) return json(res, 401, { error: 'Not signed in.' });
@@ -162,6 +217,28 @@ const ws = new WebSocket(`ws://localhost:${HUB_PORT}/?design=${design.id}&user=$
 await new Promise((ok, fail) => (ws.on('open', ok), ws.on('error', fail)));
 ws.send(JSON.stringify({ type: 'init', rid: 'dev', model: toJson(await importOrk(example.data)) }));
 
+// Dev Full's demo logbook for the flight video, when ffmpeg can make its launch video.
+let demoBook = null;
+try {
+  const dir = mkdtempSync(join(tmpdir(), 'orc-dev-'));
+  const file = join(dir, 'launch.mp4');
+  launchVideo(file);
+  media.set('private/dev/launch.mp4', { body: readFileSync(file), type: 'video/mp4' });
+  rmSync(dir, { recursive: true, force: true });
+  const lb = async (body) => {
+    const r = await call('logbooks', full, body);
+    if (r.status !== 200) throw new Error(`${body.action}: ${r.status} ${JSON.stringify(r.json)}`);
+    return r.json;
+  };
+  demoBook = await lb({ action: 'create', title: 'Demo flight', details: { date: new Date().toISOString().slice(0, 10) } });
+  await lb({ action: 'addDataset', id: demoBook.id, dataset: altimeter() });
+  await lb({ action: 'addDataset', id: demoBook.id, dataset: simulation() });
+  await lb({ action: 'addMedia', id: demoBook.id, item: { kind: 'video', file_uri: 'private/dev/launch.mp4', name: 'launch.mp4', type: 'video/mp4', size: media.get('private/dev/launch.mp4').body.length, duration: 12, w: 1280, h: 720 } });
+} catch (e) {
+  console.warn(`No demo logbook (${String(e.message).split('\n')[0]}): the flight video needs a video uploaded.`);
+}
+
 console.log('The site, with three people (open a page with ?access_token=… to be one of them):');
 for (const [token, p] of Object.entries(PEOPLE)) console.log(`  ${p.name.padEnd(15)} http://localhost:${PORT}/?access_token=${token}`);
+if (demoBook) console.log(`Demo logbook:   http://localhost:${PORT}/logbook.html?id=${demoBook.id}&access_token=dev-full`);
 console.log(`READY http://localhost:${PORT}/motor.html?access_token=dev-full`);

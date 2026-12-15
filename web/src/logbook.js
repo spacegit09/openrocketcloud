@@ -470,9 +470,18 @@ function statsTable() {
 // ---------- entering data
 
 const UNIT_CHOICES = Object.fromEntries(Object.entries(QUANTITIES).map(([q, d]) => [q, Object.keys(d.units)]));
+// What entered data can hold besides time: one column each, or three for a gyro (X, Y, Z).
+const PICKS = [
+  { key: 'altitude', q: 'altitude', label: 'Altitude', names: ['Altitude'] },
+  { key: 'velocity', q: 'velocity', label: 'Velocity', names: ['Velocity'] },
+  { key: 'acceleration', q: 'acceleration', label: 'Acceleration', names: ['Acceleration'] },
+  { key: 'gyro', q: 'rate', label: 'Gyro (X, Y, Z)', names: ['Gyro X', 'Gyro Y', 'Gyro Z'], title: 'Rotation rate about the flight computer\'s three axes: three columns' },
+  { key: 'tilt', q: 'angle', label: 'Tilt from vertical', names: ['Tilt'] },
+  { key: 'roll', q: 'angle', label: 'Roll angle', names: ['Roll angle'] },
+];
 
 function addDataDialog() {
-  const spec = { name: 'Altimeter', time: 's', picks: { altitude: 'm', velocity: null, acceleration: null }, custom: [] };
+  const spec = { name: 'Altimeter', time: 's', picks: { altitude: 'm', velocity: null, acceleration: null, gyro: null, tilt: null, roll: null }, custom: [] };
   const name = h('input', { value: spec.name, maxlength: 120, 'aria-label': 'Name of the data set' });
   const timeUnit = h('select', {}, Object.keys(TIME_UNITS).map((u) => h('option', { value: u }, u === 's' ? 'seconds (s)' : 'milliseconds (ms)')));
   const columnsBox = h('div', { class: 'lb-cols' });
@@ -491,7 +500,7 @@ function addDataDialog() {
     time: timeUnit.value,
     offset: 0,
     columns: [
-      ...Object.entries(spec.picks).filter(([, u]) => u).map(([q, unit]) => ({ q, unit, name: QUANTITIES[q].label })),
+      ...PICKS.filter((p) => spec.picks[p.key]).flatMap((p) => p.names.map((n) => ({ q: p.q, unit: spec.picks[p.key], name: n }))),
       ...spec.custom.filter((c) => c.name.trim()).map((c) => ({ q: 'custom', unit: c.unit.trim(), name: c.name.trim() })),
     ],
   });
@@ -539,20 +548,24 @@ function addDataDialog() {
   const recheck = debounce(check, 250);
 
   const renderColumns = () => {
-    columnsBox.replaceChildren(...Object.keys(spec.picks).map((q) => {
-      const box = h('input', { type: 'checkbox', checked: Boolean(spec.picks[q]) });
-      const unit = h('select', { disabled: !spec.picks[q], 'aria-label': `${QUANTITIES[q].label} unit` },
-        UNIT_CHOICES[q].map((u) => h('option', { value: u, selected: u === (spec.picks[q] ?? UNIT_CHOICES[q][0]) }, u)));
+    columnsBox.replaceChildren(...PICKS.map((p) => {
+      const box = h('input', { type: 'checkbox', checked: Boolean(spec.picks[p.key]) });
+      const unit = h('select', { disabled: !spec.picks[p.key], 'aria-label': `${p.label} unit` },
+        UNIT_CHOICES[p.q].map((u) => h('option', { value: u, selected: u === (spec.picks[p.key] ?? UNIT_CHOICES[p.q][0]) }, u)));
       box.onchange = () => {
-        spec.picks[q] = box.checked ? unit.value : null;
+        if (box.checked && dataset().columns.length + p.names.length > 12) {
+          box.checked = false;
+          return toast('Up to 12 columns besides time.');
+        }
+        spec.picks[p.key] = box.checked ? unit.value : null;
         unit.disabled = !box.checked;
         check();
       };
       unit.onchange = () => {
-        spec.picks[q] = unit.value;
+        spec.picks[p.key] = unit.value;
         check();
       };
-      return h('div', { class: 'lb-col' }, h('label', { class: 'check' }, box, QUANTITIES[q].label), unit);
+      return h('div', { class: 'lb-col' }, h('label', { class: 'check', title: p.title ?? null }, box, p.label), unit);
     }));
     customBox.replaceChildren(...spec.custom.map((c, i) => {
       const n = h('input', { value: c.name, placeholder: 'Name, e.g. Pressure', maxlength: 60 });
@@ -569,7 +582,7 @@ function addDataDialog() {
     }));
   };
   addCustom.onclick = () => {
-    if (dataset().columns.length + spec.custom.length >= 12) return toast('Up to 12 columns besides time.');
+    if (dataset().columns.length + spec.custom.filter((c) => !c.name.trim()).length >= 12) return toast('Up to 12 columns besides time.');
     spec.custom.push({ name: '', unit: '' });
     renderColumns();
     customBox.lastElementChild?.querySelector('input')?.focus();
@@ -629,6 +642,7 @@ async function openRocketDialog() {
   ], [cancel, ok]);
   dialog.classList.add('wide', 'lb-dialog');
   cancel.onclick = close;
+  const closed = new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
   let designs = [];
   let sims = [];
   try {
@@ -648,7 +662,7 @@ async function openRocketDialog() {
       return;
     }
     const names = branch.types.filter((t) => t !== 'Time');
-    const first = [...OR_DEFAULTS, 'Total velocity', 'Total acceleration', 'Thrust', 'Mach number', 'Lateral distance'].filter((t) => names.includes(t));
+    const first = [...OR_DEFAULTS, 'Total velocity', 'Total acceleration', 'Thrust', 'Mach number', 'Lateral distance', 'Vertical orientation (zenith)', 'Roll rate'].filter((t) => names.includes(t));
     const rest = names.filter((t) => !first.includes(t));
     const box = (t) => h('label', { class: 'check' }, h('input', { type: 'checkbox', value: t, checked: OR_DEFAULTS.includes(t) }), t);
     fill(types, h('span', { class: 'hint' }, `${branch.rows.length.toLocaleString()} points. Choose what to bring in:`),
@@ -706,6 +720,7 @@ async function openRocketDialog() {
       ok.disabled = false;
     }
   };
+  return closed;
 }
 
 // ---------- from the Launch Planner
@@ -833,9 +848,38 @@ function mediaTile(m) {
     if (!(await confirmDialog(`Remove ${m.kind}?`, `“${m.name}” will be removed from this logbook.`, 'Remove', true))) return;
     await mutate('removeMedia', { mediaId: m.id });
   };
+  // The flight's data over the video, and an MP4 of it (logbook/flight-video.js).
+  const flight = m.kind === 'video' ? h('button', { class: 'lb-fv', title: 'Show the flight data on this video and make an MP4 of it' }, icon('video'), m.flight ? 'Flight video' : 'Make a flight video') : null;
+  if (flight) flight.onclick = () => flightVideo(m);
   return h('figure', { class: 'lb-tile' }, open,
-    h('figcaption', {}, caption,
+    h('figcaption', {}, caption, flight,
       h('div', { class: 'row hint' }, h('span', { class: 'grow', title: m.name }, `${m.kind === 'video' ? 'Video' : 'Photo'} · ${formatBytes(m.size)}${m.duration ? ` · ${Math.round(m.duration)} s` : ''}`), edit ? remove : null)));
+}
+
+async function flightVideo(m) {
+  try {
+    const { openFlightVideo } = await import('./logbook/flight-video.js');
+    await openFlightVideo(book, m, {
+      units,
+      canEdit: canEdit(),
+      getBook: () => book,
+      urlOf,
+      save: async (flight) => {
+        const b = await call('updateMedia', { id: book.id, mediaId: m.id, flight });
+        book.media = b.media;
+        book.version = b.version;
+        const tile = book.media.find((x) => x.id === m.id);
+        if (tile && !m.flight) {
+          m.flight = tile.flight;
+          renderMedia();
+        }
+      },
+      addVideo: (file) => upload([file]),
+      addOpenRocket: openRocketDialog,
+    });
+  } catch (e) {
+    toast(e.message);
+  }
 }
 
 /** A change saved without drawing the page again (a caption as it is typed). */
